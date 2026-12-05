@@ -1,0 +1,615 @@
+diff --git a/packages/react-native/scripts/featureflags/ReactNativeFeatureFlags.config.js b/packages/react-native/scripts/featureflags/ReactNativeFeatureFlags.config.js
+index 6ed63b9029..220b04dd5b 100644
+--- a/packages/react-native/scripts/featureflags/ReactNativeFeatureFlags.config.js
++++ b/packages/react-native/scripts/featureflags/ReactNativeFeatureFlags.config.js
+@@ -1160,6 +1160,17 @@ const definitions: FeatureFlagDefinitions = {
+       },
+       ossReleaseStage: 'none',
+     },
++    enableVirtualizedListDirectionalWindow: {
++      defaultValue: false,
++      metadata: {
++        dateAdded: '2026-12-05',
++        description:
++          'VirtualizedList keeps at most 3 viewports of cells ahead of the scroll direction and 1 behind it (both capped by windowSize), instead of half the window on each side. To keep flings from stopping at the last measured cell, the scroll range extends past it by an estimate of half the window, which stock windowSize already allows.',
++        expectedReleaseValue: true,
++        purpose: 'experimentation',
++      },
++      ossReleaseStage: 'none',
++    },
+     externalElementInspectionEnabled: {
+       defaultValue: true,
+       metadata: {
+diff --git a/packages/react-native/src/private/featureflags/ReactNativeFeatureFlags.js b/packages/react-native/src/private/featureflags/ReactNativeFeatureFlags.js
+index cae639c27b..8343c328e1 100644
+--- a/packages/react-native/src/private/featureflags/ReactNativeFeatureFlags.js
++++ b/packages/react-native/src/private/featureflags/ReactNativeFeatureFlags.js
+@@ -4,7 +4,7 @@
+  * This source code is licensed under the MIT license found in the
+  * LICENSE file in the root directory of this source tree.
+  *
+- * @generated SignedSource<<8d10fda45e65d9fc7ecd1bb1cb8cb080>>
++ * @generated SignedSource<<46816adab4ff777dce89b25b336913a9>>
+  * @flow strict
+  * @noformat
+  */
+@@ -35,6 +35,7 @@ export type ReactNativeFeatureFlagsJsOnly = Readonly<{
+   animatedShouldSyncValueBeforeStartCallback: Getter<boolean>,
+   deferFlatListFocusChangeRenderUpdate: Getter<boolean>,
+   enableNativeEventTargetEventDispatching: Getter<boolean>,
++  enableVirtualizedListDirectionalWindow: Getter<boolean>,
+   externalElementInspectionEnabled: Getter<boolean>,
+   fixCrossOrientationNestedListViewability: Getter<boolean>,
+   fixVirtualizeListCollapseWindowSize: Getter<boolean>,
+@@ -183,6 +184,11 @@ export const deferFlatListFocusChangeRenderUpdate: Getter<boolean> = createJavaS
+  */
+ export const enableNativeEventTargetEventDispatching: Getter<boolean> = createJavaScriptFlagGetter('enableNativeEventTargetEventDispatching', true);
+ 
++/**
++ * VirtualizedList keeps at most 3 viewports of cells ahead of the scroll direction and 1 behind it (both capped by windowSize), instead of half the window on each side. To keep flings from stopping at the last measured cell, the scroll range extends past it by an estimate of half the window, which stock windowSize already allows.
++ */
++export const enableVirtualizedListDirectionalWindow: Getter<boolean> = createJavaScriptFlagGetter('enableVirtualizedListDirectionalWindow', false);
++
+ /**
+  * Enable the external inspection API for DevTools to communicate with the Inspector overlay.
+  */
+diff --git a/packages/virtualized-lists/Lists/ListMetricsAggregator.js b/packages/virtualized-lists/Lists/ListMetricsAggregator.js
+index b0516e6f7a..6cc827cffc 100644
+--- a/packages/virtualized-lists/Lists/ListMetricsAggregator.js
++++ b/packages/virtualized-lists/Lists/ListMetricsAggregator.js
+@@ -13,6 +13,9 @@ import type {LayoutRectangle} from 'react-native';
+ 
+ import {keyExtractor as defaultKeyExtractor} from './VirtualizeUtils';
+ import invariant from 'invariant';
++import {ReactNativeFeatureFlags} from 'react-native/react-private-interface';
++
++const GAP_ESTIMATE_MAX_SCAN = 32;
+ 
+ export type CellMetrics = {
+   /**
+@@ -196,6 +199,29 @@ export default class ListMetricsAggregator {
+         }
+       }
+ 
++      if (
++        offset == null &&
++        ReactNativeFeatureFlags.enableVirtualizedListDirectionalWindow()
++      ) {
++        // Inside a gap of unmeasured cells (a fling outran rendering): estimate from a measured
++        // cell shortly before this one, so that offsets stay monotonic across the gap. The scan
++        // is short so that a miss (e.g. after data was replaced) stays cheap.
++        for (
++          let i = index - 1;
++          i >= 0 && i >= index - GAP_ESTIMATE_MAX_SCAN;
++          i--
++        ) {
++          const previous = this.getCellMetrics(i, props);
++          if (previous != null) {
++            offset =
++              previous.offset +
++              previous.length +
++              this._averageCellLength * (index - i - 1);
++            break;
++          }
++        }
++      }
++
+       if (offset == null) {
+         offset = this._averageCellLength * index;
+       }
+diff --git a/packages/virtualized-lists/Lists/VirtualizeUtils.js b/packages/virtualized-lists/Lists/VirtualizeUtils.js
+index 4e5c6877fc..6980a29988 100644
+--- a/packages/virtualized-lists/Lists/VirtualizeUtils.js
++++ b/packages/virtualized-lists/Lists/VirtualizeUtils.js
+@@ -110,6 +110,14 @@ export function computeWindowedRenderLimits(
+     zoomScale: number,
+     ...
+   },
++  // When set, the overscan is split by scroll direction instead of half on each side: up to
++  // `leadViewports` ahead of `direction` and `trailViewports` behind it, each capped at half of
++  // the window. `direction` is 1 towards the end, -1 towards the start, and 0 when unknown.
++  directionalWindow?: ?{
++    direction: number,
++    leadViewports: number,
++    trailViewports: number,
++  },
+ ): {
+   first: number,
+   last: number,
+@@ -133,11 +141,30 @@ export function computeWindowedRenderLimits(
+   const fillPreference =
+     velocity > 1 ? 'after' : velocity < -1 ? 'before' : 'none';
+ 
+-  const overscanBegin = Math.max(
++  let overscanBegin = Math.max(
+     0,
+     visibleBegin - (1 - leadFactor) * overscanLength,
+   );
+-  const overscanEnd = Math.max(0, visibleEnd + leadFactor * overscanLength);
++  let overscanEnd = Math.max(0, visibleEnd + leadFactor * overscanLength);
++  if (directionalWindow != null) {
++    const half = leadFactor * overscanLength;
++    const lead = Math.min(
++      half,
++      directionalWindow.leadViewports * visibleLength,
++    );
++    const trail = Math.min(
++      half,
++      directionalWindow.trailViewports * visibleLength,
++    );
++    overscanBegin = Math.max(
++      0,
++      visibleBegin - (directionalWindow.direction > 0 ? trail : lead),
++    );
++    overscanEnd = Math.max(
++      0,
++      visibleEnd + (directionalWindow.direction < 0 ? trail : lead),
++    );
++  }
+ 
+   const lastItemOffset =
+     listMetrics.getCellMetricsApprox(itemCount - 1, props).offset * zoomScale;
+diff --git a/packages/virtualized-lists/Lists/VirtualizedList.js b/packages/virtualized-lists/Lists/VirtualizedList.js
+index 2f95477f58..beba89820e 100644
+--- a/packages/virtualized-lists/Lists/VirtualizedList.js
++++ b/packages/virtualized-lists/Lists/VirtualizedList.js
+@@ -70,6 +70,11 @@ export type {ListRenderItemInfo, ListRenderItem, Separators};
+ 
+ const ON_EDGE_REACHED_EPSILON = 0.001;
+ 
++// Directional window (enableVirtualizedListDirectionalWindow): viewports kept ahead of and behind
++// the scroll direction, each capped at half of windowSize.
++const DIRECTIONAL_LEAD_VIEWPORTS = 3;
++const DIRECTIONAL_TRAIL_VIEWPORTS = 1;
++
+ let _usedIndexForKey = false;
+ let _keylessItemComponentName: string = '';
+ 
+@@ -841,6 +846,13 @@ class VirtualizedList extends StateSafePureComponent<
+         cellsAroundViewport,
+         this._listMetrics,
+         this._scrollMetrics,
++        this._useDirectionalWindow(props)
++          ? {
++              direction: this._scrollDirection,
++              leadViewports: DIRECTIONAL_LEAD_VIEWPORTS,
++              trailViewports: DIRECTIONAL_TRAIL_VIEWPORTS,
++            }
++          : null,
+       );
+       invariant(
+         newCellsAroundViewport.last < getItemCount(data),
+@@ -1265,7 +1277,7 @@ class VirtualizedList extends StateSafePureComponent<
+             ? clamp(
+                 section.first - 1,
+                 section.last,
+-                this._listMetrics.getHighestMeasuredCellIndex(),
++                this._lastCellInScrollRange(),
+               )
+             : section.last;
+ 
+@@ -1979,6 +1991,62 @@ class VirtualizedList extends StateSafePureComponent<
+     this._onScroll(e);
+   }
+ 
++  // Scroll direction for the directional window: it changes only after the list moved half a
++  // viewport the other way, and is kept while the list is at rest.
++  _scrollDirection: number = 0;
++  _scrollTravel: number = 0;
++
++  // Takes props explicitly: it is also called from state updaters, where this.props is off limits.
++  _useDirectionalWindow(props: VirtualizedListProps): boolean {
++    // Horizontal RTL derives offsets from the content size, which the estimated tail changes.
++    return (
++      ReactNativeFeatureFlags.enableVirtualizedListDirectionalWindow() &&
++      !(horizontalOrDefault(props.horizontal) && I18nManager.isRTL)
++    );
++  }
++
++  _updateScrollDirection(dOffset: number, visibleLength: number): void {
++    // A pending scroll update (e.g. a maintainVisibleContentPosition correction) moves the offset
++    // without the user scrolling, so it says nothing about the direction.
++    if (dOffset === 0 || this.state.pendingScrollUpdateCount > 0) {
++      return;
++    }
++    const sign = dOffset > 0 ? 1 : -1;
++    this._scrollTravel =
++      Math.sign(this._scrollTravel) === sign
++        ? this._scrollTravel + dOffset
++        : dOffset;
++    if (Math.abs(this._scrollTravel) > visibleLength / 2) {
++      this._scrollDirection = sign;
++    }
++  }
++
++  // Without getItemLayout, the tail spacer ends at the last measured cell, so content can not be
++  // scrolled into unmeasured area. With the directional window the lead is short, so a fling
++  // would hit that end; let the range extend past the rendered window by an estimate of half the
++  // window, about as far ahead as the stock window renders and measures.
++  _lastCellInScrollRange(): number {
++    const highestMeasured = this._listMetrics.getHighestMeasuredCellIndex();
++    if (
++      !this._useDirectionalWindow(this.props) ||
++      this._isNestedWithSameOrientation()
++    ) {
++      // A nested list's estimate would inflate the parent's measured cell length.
++      return highestMeasured;
++    }
++    const averageLength = this._listMetrics.getAverageCellLength();
++    if (averageLength <= 0) {
++      return highestMeasured;
++    }
++    const halfWindow =
++      ((windowSizeOrDefault(this.props.windowSize) - 1) / 2) *
++      this._scrollMetrics.visibleLength;
++    return (
++      Math.max(highestMeasured, this.state.cellsAroundViewport.last) +
++      Math.ceil(halfWindow / averageLength)
++    );
++  }
++
+   _onScroll = (e: any) => {
+     this._nestedChildLists.forEach(childList => {
+       childList._onScroll(e);
+@@ -2031,6 +2099,7 @@ class VirtualizedList extends StateSafePureComponent<
+ 
+     // For invalid negative values (w/ RTL), set this to 1.
+     const zoomScale = e.nativeEvent.zoomScale < 0 ? 1 : e.nativeEvent.zoomScale;
++    this._updateScrollDirection(dOffset, visibleLength);
+     this._scrollMetrics = {
+       crossAxisLength,
+       dt,
+diff --git a/packages/virtualized-lists/Lists/__tests__/VirtualizeUtils-test.js b/packages/virtualized-lists/Lists/__tests__/VirtualizeUtils-test.js
+index a0853f918b..268b9b7277 100644
+--- a/packages/virtualized-lists/Lists/__tests__/VirtualizeUtils-test.js
++++ b/packages/virtualized-lists/Lists/__tests__/VirtualizeUtils-test.js
+@@ -292,3 +292,65 @@ describe('computeWindowedRenderLimits', function () {
+     expect(result).toEqual({first: 0, last: 4});
+   });
+ });
++
++describe('computeWindowedRenderLimits with a directional window', function () {
++  // 1,000 items of 100 each; the viewport (500) shows items 500-504. A cell that
++  // touches a window edge counts as inside the window.
++  const props: Partial<CellMetricProps> = {
++    getItemCount: () => 1000,
++    getItem: (_, index) => ({key: `test_${index}`}),
++    getItemLayout: (_, index) => ({index, length: 100, offset: index * 100}),
++  };
++  const scrollMetrics = {
++    dt: 16,
++    dOffset: 0,
++    offset: 50000,
++    timestamp: 0,
++    velocity: 0,
++    visibleLength: 500,
++    zoomScale: 1,
++  };
++
++  function limits(
++    directionalWindow: ?{
++      direction: number,
++      leadViewports: number,
++      trailViewports: number,
++    },
++    windowSize: number = 21,
++  ) {
++    return computeWindowedRenderLimits(
++      // $FlowFixMe[incompatible-type]
++      props,
++      1000,
++      windowSize,
++      {first: 500, last: 504},
++      new ListMetricsAggregator(),
++      scrollMetrics,
++      directionalWindow,
++    );
++  }
++
++  it('keeps half the window on each side without a directional window', function () {
++    expect(limits(null)).toEqual({first: 449, last: 554});
++  });
++
++  it('keeps the lead ahead of the scroll direction and the trail behind it', function () {
++    const forward = {direction: 1, leadViewports: 3, trailViewports: 1};
++    expect(limits(forward)).toEqual({first: 494, last: 519});
++
++    const backward = {direction: -1, leadViewports: 3, trailViewports: 1};
++    expect(limits(backward)).toEqual({first: 484, last: 509});
++  });
++
++  it('keeps the lead on both sides while the direction is unknown', function () {
++    const unknown = {direction: 0, leadViewports: 3, trailViewports: 1};
++    expect(limits(unknown)).toEqual({first: 484, last: 519});
++  });
++
++  it('never renders more than half the window on either side', function () {
++    const forward = {direction: 1, leadViewports: 3, trailViewports: 1};
++    // windowSize 3 leaves one viewport on each side.
++    expect(limits(forward, 3)).toEqual({first: 494, last: 509});
++  });
++});
+diff --git a/packages/virtualized-lists/Lists/__tests__/VirtualizedList-directionalWindow-test.js b/packages/virtualized-lists/Lists/__tests__/VirtualizedList-directionalWindow-test.js
+new file mode 100644
+index 0000000000..4f3dc0ca2a
+--- /dev/null
++++ b/packages/virtualized-lists/Lists/__tests__/VirtualizedList-directionalWindow-test.js
+@@ -0,0 +1,278 @@
++/**
++ * Copyright (c) Meta Platforms, Inc. and affiliates.
++ *
++ * This source code is licensed under the MIT license found in the
++ * LICENSE file in the root directory of this source tree.
++ *
++ * @flow strict-local
++ * @format
++ */
++
++import type {CellMetricProps} from '../ListMetricsAggregator';
++import type {ReactTestRenderer} from 'react-test-renderer';
++
++import ListMetricsAggregator from '../ListMetricsAggregator';
++import VirtualizedList from '../VirtualizedList';
++import CellRenderer from '../VirtualizedListCellRenderer';
++import nullthrows from 'nullthrows';
++import * as React from 'react';
++import {View} from 'react-native';
++import {ReactNativeFeatureFlags} from 'react-native/react-private-interface';
++import {act, create} from 'react-test-renderer';
++
++ReactNativeFeatureFlags.override({
++  enableVirtualizedListDirectionalWindow: () => true,
++});
++
++jest.useFakeTimers();
++
++type Item = {key: string};
++
++const CELL_LENGTH = 10;
++const VIEWPORT = {width: 10, height: 50};
++
++function generateItems(count: number): Array<Item> {
++  return Array.from({length: count}, (_, i) => ({key: String(i)}));
++}
++
++function listProps(items: Array<Item>) {
++  return {
++    data: items,
++    renderItem: ({item}: {item: Item, ...}) => (
++      <View style={{height: CELL_LENGTH}} testID={item.key} />
++    ),
++    getItem: (data: Array<Item>, index: number) => data[index],
++    getItemCount: (data: Array<Item>) => data.length,
++    keyExtractor: (item: Item) => item.key,
++  };
++}
++
++function renderedIndices(component: ReactTestRenderer): Array<number> {
++  return (
++    component.root
++      // $FlowFixMe[invalid-compare]
++      .findAll(node => node.type === CellRenderer)
++      .map(node => node.props.index)
++      .sort((a, b) => a - b)
++  );
++}
++
++// The list's private handlers stand in for native layout and scroll events.
++function listInstance(component: ReactTestRenderer): $FlowFixMe {
++  return nullthrows(component.getInstance());
++}
++
++function simulateViewport(component: ReactTestRenderer, contentLength: number) {
++  const instance = listInstance(component);
++  instance._onLayout({nativeEvent: {layout: VIEWPORT}, zoomScale: 1});
++  instance._onContentSizeChange(VIEWPORT.width, contentLength);
++}
++
++function simulateCellLayouts(
++  component: ReactTestRenderer,
++  items: Array<Item>,
++  indices: Array<number>,
++) {
++  const instance = listInstance(component);
++  for (const index of indices) {
++    instance._onCellLayout(
++      {
++        nativeEvent: {
++          layout: {
++            x: 0,
++            y: index * CELL_LENGTH,
++            width: VIEWPORT.width,
++            height: CELL_LENGTH,
++          },
++          zoomScale: 1,
++        },
++      },
++      items[index].key,
++      index,
++    );
++  }
++}
++
++function simulateScroll(
++  component: ReactTestRenderer,
++  offset: number,
++  contentLength: number,
++) {
++  listInstance(component)._onScroll({
++    timeStamp: offset,
++    nativeEvent: {
++      contentOffset: {x: 0, y: offset},
++      contentSize: {width: VIEWPORT.width, height: contentLength},
++      layoutMeasurement: VIEWPORT,
++      zoomScale: 1,
++    },
++  });
++}
++
++describe('ListMetricsAggregator with the directional window', () => {
++  it('estimates a gap of unmeasured cells from the nearest measured cell before it', () => {
++    const listMetrics = new ListMetricsAggregator();
++    const orientation = {horizontal: false, rtl: false};
++    const props: CellMetricProps = {
++      data: [1, 2, 3, 4, 5],
++      getItemCount: () => nullthrows(props.data).length,
++      getItem: (data: $FlowFixMe, i: number) => nullthrows(props.data)[i],
++    };
++    // A 100-long header, then cells 0, 1 and 3; cell 2 was never measured.
++    for (const [index, y, height] of [
++      [0, 100, 10],
++      [1, 110, 20],
++      [3, 150, 30],
++    ]) {
++      listMetrics.notifyCellLayout({
++        cellIndex: index,
++        cellKey: String(index),
++        orientation,
++        layout: {x: 0, y, width: 5, height},
++      });
++    }
++
++    // Average length is 20. The stock estimate (20 * 2 = 40) would put cell 2
++    // before cell 1; the gap estimate starts at the end of cell 1.
++    expect(listMetrics.getCellMetricsApprox(2, props)).toEqual({
++      index: 2,
++      length: 20,
++      offset: 130,
++      isMounted: false,
++    });
++  });
++});
++
++describe('VirtualizedList with the directional window', () => {
++  it('extends the tail spacer past the last measured cell by half the window', async () => {
++    const items = generateItems(100);
++    let component;
++    await act(() => {
++      component = create(
++        <VirtualizedList
++          {...listProps(items)}
++          initialNumToRender={5}
++          maxToRenderPerBatch={1}
++          windowSize={5}
++        />,
++      );
++    });
++    const list = nullthrows(component);
++
++    await act(() => {
++      simulateViewport(list, 50);
++      simulateCellLayouts(list, items, [0, 1, 2, 3, 4]);
++    });
++
++    // Cells 0-4 are measured. Half the window is 2 viewports (100), or 10
++    // cells, so the scroll range reaches cell 14 instead of ending at cell 4.
++    // Spacers are the only Views without a testID whose style is just a height.
++    const spacers = list.root
++      // $FlowFixMe[invalid-compare]
++      .findAll(node => node.type === View)
++      .filter(
++        node =>
++          node.props.testID == null &&
++          node.props.style != null &&
++          Object.keys(node.props.style).join() === 'height',
++      );
++    const tailSpacer = spacers[spacers.length - 1]?.props.style;
++    expect(tailSpacer).toEqual({height: 100});
++  });
++
++  it('keeps a long lead ahead of the scroll and a short trail behind it', async () => {
++    const items = generateItems(200);
++    const contentLength = items.length * CELL_LENGTH;
++    let component;
++    await act(() => {
++      component = create(
++        <VirtualizedList
++          {...listProps(items)}
++          initialNumToRender={5}
++          maxToRenderPerBatch={100}
++          windowSize={21}
++          getItemLayout={(_, index) => ({
++            index,
++            length: CELL_LENGTH,
++            offset: index * CELL_LENGTH,
++          })}
++        />,
++      );
++    });
++    const list = nullthrows(component);
++
++    await act(() => {
++      simulateViewport(list, contentLength);
++      jest.runAllTimers();
++    });
++    // Scroll forward in steps, so the list learns the direction.
++    for (let offset = 100; offset <= 1000; offset += 100) {
++      await act(() => {
++        simulateScroll(list, offset, contentLength);
++        jest.runAllTimers();
++      });
++    }
++
++    // The viewport shows cells 100-104. Ahead: 3 viewports (through cell 119).
++    // Behind: 1 viewport (from cell 94, which touches the window edge), plus
++    // the initial cells 0-4, which VirtualizedList always keeps. The stock
++    // window would keep 10 viewports on each side.
++    const indices = renderedIndices(list);
++    expect(indices.filter(i => i >= 5)).toEqual(
++      Array.from({length: 26}, (_, i) => 94 + i),
++    );
++    expect(indices.filter(i => i < 5)).toEqual([0, 1, 2, 3, 4]);
++  });
++
++  it('changes direction only after the list moved half a viewport back', async () => {
++    const items = generateItems(200);
++    const contentLength = items.length * CELL_LENGTH;
++    let component;
++    await act(() => {
++      component = create(
++        <VirtualizedList
++          {...listProps(items)}
++          initialNumToRender={5}
++          maxToRenderPerBatch={100}
++          windowSize={21}
++          getItemLayout={(_, index) => ({
++            index,
++            length: CELL_LENGTH,
++            offset: index * CELL_LENGTH,
++          })}
++        />,
++      );
++    });
++    const list = nullthrows(component);
++    await act(() => {
++      simulateViewport(list, contentLength);
++      jest.runAllTimers();
++    });
++    for (let offset = 100; offset <= 1000; offset += 100) {
++      await act(() => {
++        simulateScroll(list, offset, contentLength);
++        jest.runAllTimers();
++      });
++    }
++    const windowed = () => renderedIndices(list).filter(i => i >= 5);
++
++    // 20 back is less than half a viewport (25): still scrolling forward, so
++    // the trail stays one viewport (cells from 97 - 5 = 92).
++    await act(() => {
++      simulateScroll(list, 980, contentLength);
++      jest.runAllTimers();
++    });
++    expect(windowed()[0]).toBe(92);
++
++    // 40 back in total: now scrolling backward, so the lead (3 viewports) is
++    // above the viewport (from offset 810: cell 80, which touches it) and the
++    // trail ends one viewport below the viewport (offset 1060: cell 105).
++    await act(() => {
++      simulateScroll(list, 960, contentLength);
++      jest.runAllTimers();
++    });
++    const backward = windowed();
++    expect(backward[0]).toBe(80);
++    expect(backward[backward.length - 1]).toBe(105);
++  });
++});

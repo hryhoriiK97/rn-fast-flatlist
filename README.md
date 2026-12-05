@@ -1,0 +1,164 @@
+# React Native FlatList: about 20% less CPU, with one JS-only patch
+
+A prototype patch for React Native's `VirtualizedList` (`FlatList`, `SectionList`).
+With the patch, FlatList uses **16–21% less CPU** while scrolling on fixed-height feeds,
+and **up to 39% less JavaScript-thread time**.
+Frames, blank area and fling distance stay the same.
+
+It's JS only, so it applies to Android and iOS alike. The patch adds a feature flag, `enableVirtualizedListDirectionalWindow`, which is off by default.
+
+![CPU time for the same scrolling, four lists, two phones](media/cpu.png)
+
+## Results
+
+All runs used:
+- React Native **0.89.0-rc.5**, release builds, Hermes bytecode, built from source.
+- **NitroUI 0.3.0**, release builds.
+- The same 2,000-row feed in both apps, with identical or variable-height rows.
+- The same adb fling sequence: 8 fast swipes down, then 8 up, twice.
+- Three interleaved rounds per phone. The tables show medians.
+
+Process CPU is the whole app's CPU time during the flings, in seconds; lower is better.
+
+**Galaxy A16** (Helio G99, Android 16)
+
+| Feed | FlatList | **FlatList + patch** | FlashList v2 | NitroUI List |
+|---|---|---|---|---|
+| Identical rows: process CPU | 29.8 s | **23.7 s (−20%)** | 25.3 s | 15.9 s (16.7 s per RN row count) |
+| Identical rows: JS thread | 14.6 s | **8.9 s (−39%)** | 11.5 s | — (JS runs on main) |
+| Variable rows: process CPU | 23.4 s | **19.7 s (−16%)** | 21.3 s | 14.9 s (15.7 s) |
+| Janky frames | 0.02% | 0.02% | 0.02% | 0.02% |
+
+**OSCAL TIGER 8** (Unisoc UMS9620, Android 15, low end)
+
+| Feed | FlatList | **FlatList + patch** | FlashList v2 | NitroUI List |
+|---|---|---|---|---|
+| Identical rows: process CPU | 35.6 s | **28.0 s (−21%)** | 33.3 s | 18.6 s (17.1 s per RN row count) |
+| Identical rows: JS thread | 15.7 s | **10.5 s (−33%)** | 17.0 s | — |
+| Variable rows: process CPU | 27.0 s | **25.3 s (−6%)** | 28.5 s | 15.4 s (14.1 s) |
+| Janky frames (identical / variable rows) | 0.12% / 0.02% | 0.07% / 0.03% | 0.02% / 0.02% | 0.30% / 0.08% |
+
+Raw data: [`results/final-0.89`](results/final-0.89). Summaries: `python3 bench/agg.py results/final-0.89/<phone>`.
+
+**What this shows, honestly:**
+
+- **Against stock FlatList:**
+  - The patch saves a fifth of the CPU on fixed-height feeds.
+  - It saves less on variable-height feeds: 6–16%. Those rows are taller, so fewer cells are mounted to begin with.
+  - Nothing else changed: the same fling distance in every run, and, in the instrumented prototype runs, zero blank area in the sampled frames and no content jumps (cells measured for the first time above the viewport: 0).
+- **Against FlashList v2:** patched FlatList used less CPU in every case here.
+- **Against NitroUI's List:**
+  - All four lists are equally smooth on these phones.
+  - NitroUI still needs about **1.25–1.8× less CPU** per row scrolled.
+  - On an older phone (OPPO CPH2269, Helio G35; one round, on React Native `main` and NitroUI 0.2.1, because the phone was leased away before the 0.89 builds were ready), NitroUI dropped the most frames: 9.7% janky, against 5.3% for patched FlatList and 7.8% for stock ([`results/main-crosscheck`](results/main-crosscheck)). NitroUI renders new rows synchronously on the main thread while scrolling; React Native renders them on the JS thread.
+
+**NitroUI row counts.** NitroUI has no scroll callback, so its distance was calibrated separately with [`bench/distcal.sh`](bench/distcal.sh): after the same swipes it had scrolled 0.95× the rows on the A16 and 1.09× on the TIGER 8. The bracketed numbers scale its CPU to React Native's row count.
+
+## What the patch does
+
+### The problem
+
+FlatList keeps a window of `windowSize` viewports mounted (default 21), half before and half after the visible area. While you fling forward, the ~10 viewports behind you stay mounted and cost work on every update:
+- each window update re-renders and compares every mounted cell;
+- Fabric clones, lays out and diffs the whole content container.
+
+Measured on the A16, the window holds about 70 cells, and the JS-thread cost per mounted row grows with it.
+
+A smaller `windowSize` alone does not work. Without `getItemLayout`, FlatList ends the scroll content at the **last measured cell**. That stops a fling from running into unmeasured area, where content could jump. With a short window, flings on a slow phone hit that end and stop: they traveled between a third and three quarters of the distance in our tests.
+
+### The changes
+
+The core patch is [`patches/react-native-0.89-fast-flatlist.patch`](patches/react-native-0.89-fast-flatlist.patch): 3 files of logic, plus the flag and tests. It is all behind `enableVirtualizedListDirectionalWindow`.
+
+1. **Window by scroll direction** (`computeWindowedRenderLimits`).
+   - Up to 3 viewports are kept ahead of the scroll direction and 1 behind it, each capped at half of `windowSize`.
+   - The direction changes only after the list moves half a viewport the other way, and is kept while the list is at rest.
+   - About 15 cells are mounted instead of about 70.
+2. **Estimated scroll range** (`_lastCellInScrollRange`).
+   - The scroll content may extend past the last measured cell by an estimate of half the window, about as far as the stock window renders ahead. Flings no longer stop early.
+   - Not applied to nested lists or horizontal RTL lists.
+3. **Gap estimate** (`ListMetricsAggregator.getCellMetricsApprox`). If a fling outruns rendering, unmeasured cells are placed after the nearest measured cell before them, not at `average × index`, so offsets stay in order.
+
+On `main` the patch has one more piece: [`patches/react-native-main-fast-flatlist.patch`](patches/react-native-main-fast-flatlist.patch) also caches the `ReactNativeFeatureFlags` object in `react-private-interface.js`. On `main`, every flag read in `virtualized-lists` copies the whole flags module, a regression from #59911 worth 6% of FlatList's JS time. 0.89 does not have that regression.
+
+### Tried and dropped
+
+These are in [`results/exploration`](results/exploration):
+- `windowSize` 5 alone: flings stop early, as described above.
+- Ignoring 1 px cell layout changes: no measurable gain.
+- Stable cell refs: no measurable gain.
+- Our Android PRs (skip-diff, append, clipping band) together: they help the UI thread on slow phones but not FlatList's JS.
+
+## Limits and risks
+
+- **Prototype.**
+  - Android only measured. The code is shared JS; iOS is untested.
+  - Two phones plus a cross-check on a third.
+  - One synthetic feed in two shapes; real apps have images, nested lists and `onViewableItemsChanged`.
+- **Variable heights.** The estimated scroll range lets a fling pass cells that were never measured. If the user then scrolls back through them, real heights can differ from the estimate and content can shift. With our variable feed the prototype counted 0 such cells, but a list whose row heights vary much more could show it.
+- **Pixel-rounding churn, not fixed.**
+  - On screens with a fractional density (A16: 2.8125×), Yoga rounds rows to whole pixels by their absolute position.
+  - Every time FlatList moves its window, every mounted row's height flips by 1 px. That fired about 28,000 `onLayout` events in 30 s, costing about 11% CPU.
+  - The patch shrinks this only because fewer cells are mounted. The real fix is native.
+- **Reviews.** Two design and code reviews (by Fable) were addressed:
+  - a bound on the gap scan;
+  - direction kept while `maintainVisibleContentPosition` corrects the offset;
+  - RTL and nested-list exclusions.
+
+## How it was measured
+
+- **Benchmark screens:**
+  - RNTester Playground examples `listflat`, `listvar`, `listflash` and `listvarflash` ([`patches/rntester-list-bench-0.89.patch`](patches/rntester-list-bench-0.89.patch), [`apps/rn`](apps/rn)).
+  - NitroBench, `MODE = 'list'`, with `VAR_ROWS` set for variable rows ([`apps/nitro-ui`](apps/nitro-ui)).
+  - The magenta background shows through wherever no row is drawn.
+- **One run** ([`bench/listrun.sh`](bench/listrun.sh)):
+  - Launch, wait 6 s, reset `dumpsys gfxinfo`, read every thread's CPU from `/proc/<pid>/task/*/stat`, fling, read again.
+  - "Main" is the UI thread, "JS" is `mqt_v_js`, "process" is the whole app.
+  - RN lists log their scroll distance (dp) for the per-distance numbers.
+- **Interleaving** ([`bench/final2.sh`](bench/final2.sh)): stock, FlashList, patched, NitroUI, then the other feed; three rounds.
+- **Blank area:**
+  - [`bench/blank.py`](bench/blank.py) reads `screenrecord` videos and [`bench/blank_raw.py`](bench/blank_raw.py) reads sampled `screencap` frames.
+  - Blank means scanlines that are magenta across the viewport.
+  - Sampled during development on the prototype: 0% blank for patched FlatList on the A16 and the OPPO CPH2269.
+- **Devices:** leased from an internal device farm.
+  - The TIGER 8 was locked to portrait (`cmd window fixed-to-user-rotation enabled`).
+  - AOT-compiled with `cmd package compile -m speed` where the phone allows it.
+
+## Reproduce
+
+React Native (from a checkout at `v0.89.0-rc.5`):
+
+```sh
+git apply patches/react-native-0.89-fast-flatlist.patch patches/rntester-list-bench-0.89.patch
+yarn install && yarn featureflags && yarn --cwd packages/react-native-codegen build
+yarn jest packages/virtualized-lists        # 212 tests, including the new ones
+# FlashList for the comparison screen:
+npm pack @shopify/flash-list@2.3.3 && mkdir -p packages/rn-tester/node_modules/@shopify && \
+  tar xzf shopify-flash-list-2.3.3.tgz && mv package packages/rn-tester/node_modules/@shopify/flash-list
+./gradlew :packages:rn-tester:android:app:assembleRelease -PreactNativeArchitectures=arm64-v8a   # stock
+# patched build: set enableVirtualizedListDirectionalWindow defaultValue to true in
+# packages/react-native/scripts/featureflags/ReactNativeFeatureFlags.config.js, run `yarn featureflags`, build again
+```
+
+NitroUI: create a NitroUI 0.3.0 app, replace `src/App.tsx` with [`apps/nitro-ui/App.tsx`](apps/nitro-ui/App.tsx), then run `bun run android --build-only --release`.
+
+Measure, with both apps installed:
+
+```sh
+RNP=rn089 NIP=nitro03 bench/final3.sh <adb serial> results/<phone> 3   # expects rn089-{stock,patched}.apk, nitro03-{feed,var}.apk next to it
+python3 bench/agg.py results/<phone>
+```
+
+## Repo layout
+
+| Path | Contents |
+|---|---|
+| `patches/react-native-0.89-fast-flatlist.patch` | The patch, against `v0.89.0-rc.5` (`BASE_0.89`) |
+| `patches/react-native-main-fast-flatlist.patch` | The same patch plus the flags-cache fix, against `main` (`BASE_main`) |
+| `patches/rntester-list-bench-0.89.patch` | Benchmark screens in RNTester |
+| `apps/` | Benchmark app sources (RNTester Playground, NitroUI app) |
+| `bench/` | Run, interleave, blank-area, profiling, calibration, aggregation and chart scripts |
+| `results/final-0.89` | Final raw results (RN 0.89.0-rc.5, NitroUI 0.3.0) |
+| `results/main-crosscheck` | The same comparison on RN `main` and NitroUI 0.2.1, including the OPPO CPH2269 |
+| `results/exploration` | Earlier experiments: window sizes, flags, whole-pixel rows, prototype variants |
+| `media/` | Chart |

@@ -1,0 +1,9 @@
+flat frames=4052 janky=1 (0.02%) p50=10ms p90=13ms p95=14ms p99=16ms slowUI=1 missedVsync=0 | cpu_ms main=6710 js=15240 render=4860 process=30580
+flash frames=4280 janky=2 (0.05%) p50=10ms p90=12ms p95=14ms p99=16ms slowUI=0 missedVsync=0 | cpu_ms main=5380 js=11650 render=6640 process=27220
+nitro frames=3874 janky=1 (0.03%) p50=10ms p90=13ms p95=14ms p99=18ms slowUI=1 missedVsync=0 | cpu_ms main=7200 js=0 render=5700 process=15680
+flat frames=4042 janky=1 (0.02%) p50=10ms p90=13ms p95=14ms p99=17ms slowUI=0 missedVsync=0 | cpu_ms main=6840 js=15120 render=5060 process=30790
+flash frames=3972 janky=1 (0.03%) p50=10ms p90=12ms p95=13ms p99=15ms slowUI=0 missedVsync=0 | cpu_ms main=4670 js=10860 render=5920 process=24610
+nitro frames=4044 janky=1 (0.02%) p50=10ms p90=13ms p95=14ms p99=18ms slowUI=1 missedVsync=0 | cpu_ms main=7430 js=0 render=5960 process=16290
+flat frames=4084 janky=1 (0.02%) p50=10ms p90=13ms p95=14ms p99=17ms slowUI=1 missedVsync=0 | cpu_ms main=6900 js=15370 render=5070 process=31210
+flash frames=4114 janky=1 (0.02%) p50=10ms p90=12ms p95=13ms p99=15ms slowUI=0 missedVsync=0 | cpu_ms main=4810 js=11320 render=6110 process=25540
+nitro frames=4094 janky=1 (0.02%) p50=10ms p90=13ms p95=14ms p99=17ms slowUI=1 missedVsync=0 | cpu_ms main=7470 js=0 render=6100 process=16500

@@ -1,0 +1,1 @@
+nitro frames=3516 janky=340 (9.67%) p50=7ms p90=14ms p95=18ms p99=21ms slowUI=32 missedVsync=0 | cpu_ms main=16380 js=0 render=17290 process=34290 | scrolled_px=0 listRenders=0 cellRenders=0 mounts=0 unmounts=0 cellLayouts=0 window=0 layoutsChanged=0 distinctRows=0 remounts1s=0 jumps=0 jumpDp=0
