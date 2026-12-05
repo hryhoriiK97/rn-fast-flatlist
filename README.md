@@ -7,6 +7,16 @@ Frames, blank area and fling distance stay the same.
 
 It's JS only, so it applies to Android and iOS alike. The patch adds a feature flag, `enableVirtualizedListDirectionalWindow`, which is off by default.
 
+> **Update: the patch now refills its window in chunks.** It recomputes the window only when fewer than 1.5 viewports are rendered ahead, which cuts list re-renders about 3×. Latest results, whole-app CPU per row rendered, median of 3 rounds, React Native 0.89.0-rc.5:
+>
+> | Phone | Identical rows: FlatList → patched (NitroUI) | Variable rows: FlatList → patched (NitroUI) |
+> |---|---|---|
+> | moto g57 power | 12.3 → **8.6 ms (−30%)** (6.0) | 13.4 → **10.4 ms (−22%)** (7.9) |
+> | OPPO A6x | 18.6 → **14.8 ms (−20%)** (11.0) | 21.7 → **19.5 ms (−10%)** (15.7) |
+> | Galaxy A16 (whole run) | 30.4 → **22.8 s (−25%)**, JS −59% | 24.3 → **17.7 s (−27%)**, JS −63% |
+>
+> There was zero blank area in 4,566 + 5,716 moving frames on the TIGER 8. Raw data is in `results/`. The sections below describe the first version of the patch (window plus estimated tail only).
+
 ![CPU time for the same scrolling, four lists, two phones](media/cpu.png)
 
 ## Results
@@ -88,6 +98,31 @@ These are in [`results/exploration`](results/exploration):
 - Ignoring 1 px cell layout changes: no measurable gain.
 - Stable cell refs: no measurable gain.
 - Our Android PRs (skip-diff, append, clipping band) together: they help the UI thread on slow phones but not FlatList's JS.
+
+## Compared with expo-collection-list
+
+[expo-collection-list](https://github.com/intergalacticspacehighway/expo-collection-list) (commit `647ed37`) is a list backed by native recyclers (`RecyclerView` / `UICollectionView`):
+- Native code positions the items.
+- React renders only the items native asks for.
+- An item that comes on screen before it has been rendered is rendered synchronously, so the list shows no blank items.
+
+All variants ran in its example app (Expo SDK 59 canary, React Native 0.89.0-rc.4), with the same rows and flings as above. In the patched build, the FlatList patch is applied to `node_modules` with the flag on ([`patches/virtualized-lists-only-0.89.patch`](patches/virtualized-lists-only-0.89.patch)). NitroUI 0.3.0 is listed for reference. Each cell is the median of 3 interleaved rounds; raw data is in [`results/collection-list-comparison`](results/collection-list-comparison).
+
+| Phone · rows | FlatList | **FlatList + patch** | **expo-collection-list** | NitroUI |
+|---|---|---|---|---|
+| Galaxy A16 · identical (ms/row · s per 1,000 dp) | 20.2 · 0.233 | **13.7** · 0.151 | 14.6 · **0.147** | 10.5 · 0.117 |
+| Galaxy A16 · variable | 22.5 · 0.187 | **17.5** · 0.126 | 18.4 · **0.118** | 14.4 · 0.104 |
+| TIGER 8 · identical | 18.4 · 0.215 | 13.6 · 0.152 | **13.4 · 0.137** | 9.2 · 0.104 |
+| TIGER 8 · variable | 19.8 · 0.157 | **17.8** · 0.120 | 18.3 · **0.110** | 13.0 · 0.084 |
+| Janky frames, TIGER 8 (identical / variable) | 0.24% / 0.05% | **0.05% / 0.05%** | 0.62% / 0.23% | 0.32% / 0.05% |
+
+What the table shows:
+- **CPU is a tie.** The patched FlatList costs 1–6% less per row rendered; expo-collection-list costs 3–10% less per distance scrolled, because it renders fewer rows for the same distance. Both use about a third less CPU than stock FlatList.
+- **Frames:** equal on the A16. On the TIGER 8, expo-collection-list had more janky frames. Its synchronous renders run on the main thread, and on Android they land one frame late.
+- **NitroUI uses 20–30% less CPU than both.** Two very different list designs end at the same cost, so what is left is React Native's cost to render and mount each row (React, creating Fabric nodes, the commit, text layout), not the list strategy.
+- **Not measured here:** blank items at extreme fling speeds. That is expo-collection-list's main strength: none on iOS, by design.
+
+To reproduce: add [`apps/expo-collection-list/BenchExample.tsx`](apps/expo-collection-list/BenchExample.tsx) to the example app (four `bench*` entries in `App.tsx`). Add a `VIEW` intent filter for the `expo.modules.collectionlist.example` scheme to the generated Android manifest. Then run [`bench/final_ecl.sh`](bench/final_ecl.sh).
 
 ## Limits and risks
 

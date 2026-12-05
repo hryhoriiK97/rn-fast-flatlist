@@ -59,8 +59,17 @@ function VarRow({index}) {
   );
 }
 
-const renderFeedRow = ({item}) => <FeedRow index={item} />;
-const renderVarRow = ({item}) => <VarRow index={item} />;
+// Rows rendered (renderItem calls), logged with the scroll distance, to compare CPU per row
+// rendered with NitroUI (which counts its row renders the same way).
+let rowRenders = 0;
+const renderFeedRow = ({item}) => {
+  rowRenders++;
+  return <FeedRow index={item} />;
+};
+const renderVarRow = ({item}) => {
+  rowRenders++;
+  return <VarRow index={item} />;
+};
 const listKey = item => String(item);
 
 // Total distance scrolled (dp), logged every 2 s, so CPU can be compared per distance.
@@ -75,7 +84,10 @@ const onListScroll = e => {
 function ListBench({kind}) {
   useEffect(() => {
     console.log('BENCH|list|' + kind + '|mounted|' + performance.now().toFixed(3));
-    const id = setInterval(() => console.log('BENCH|scrolled|' + Math.round(scrolled)), 2000);
+    const id = setInterval(() => {
+      console.log('BENCH|scrolled|' + Math.round(scrolled));
+      console.log('BENCH|rows|' + rowRenders);
+    }, 2000);
     return () => clearInterval(id);
   }, [kind]);
   const variable = kind.startsWith('var');

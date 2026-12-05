@@ -15,6 +15,8 @@ const LARGE_DEPTH = 6 // (4^7 - 1) / 3 = 5,461 views
 const MODE: string = 'list'
 // 'list' with VAR_ROWS = true is the variable-height feed.
 const VAR_ROWS = false
+// Trivial rows (same in RNTester's listmin): one fixed-height colored View.
+const MIN_ROWS = false
 type Scenario = { name: string; phases: string[]; warmup: number; measured: number; gap: number }
 const ALL_SCENARIOS: Record<string, Scenario[]> = {
   bench: [
@@ -174,8 +176,16 @@ function VarRow({ index }: { index: number }) {
 // LIST BENCHMARK: the same 2,000-row feed as RNTester's 'listflat' and 'listflash' examples.
 // The magenta background shows through wherever no row is drawn.
 type ListRows = { row: number }
+// Rows rendered (one per cell bind), logged every 2 s, to compare CPU per row rendered with RN.
+let rowRenders = 0
 const listRenderers: ListRenderers<ListRows> = {
-  row: ({ item }) => (VAR_ROWS ? <VarRow index={item.data} /> : <FeedRow index={item.data} titleVersion={0} likes={item.data * 3} />),
+  row: ({ item }) => renderRow(item.data),
+}
+function renderRow(index: number) {
+  rowRenders++
+  if (MIN_ROWS) return <View layout={{ height: 96, marginBottom: 1 }} style={{ background: COLORS[index % 4] }} />
+  if (VAR_ROWS) return <VarRow index={index} />
+  return <FeedRow index={index} titleVersion={0} likes={index * 3} />
 }
 function createListData() {
   const source = createListDataSource<ListRows>({ isContentEqualByType: { row: (a, b) => a.data === b.data } })
@@ -186,6 +196,8 @@ function ListBench() {
   const [data] = useState(createListData)
   useEffect(() => {
     console.log(`BENCH|list|nitro|mounted|${performance.now().toFixed(3)}`)
+    const id = setInterval(() => console.log(`BENCH|nitrorows|${rowRenders}`), 2000)
+    return () => clearInterval(id)
   }, [])
   return (
     <View layout={{ flex: 1, paddingTop: 40 }} style={{ background: '#f2f2f2' }}>

@@ -1,0 +1,1 @@
+flat frames=4124 janky=1 (0.02%) p50=10ms p90=13ms p95=14ms p99=17ms slowUI=1 missedVsync=0 | cpu_ms main=5990 js=5520 render=5580 process=20380 | scrolled_px=139851 listRenders=0 cellRenders=0 mounts=0 unmounts=0 cellLayouts=0 window=0 layoutsChanged=0 distinctRows=0 remounts1s=0 jumps=0 jumpDp=0 scrollEvents=0 rowsRendered=1551

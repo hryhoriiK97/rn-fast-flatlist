@@ -16,11 +16,18 @@ Y0, Y1 = int(0.20 * H), int(0.85 * H)
 
 
 def frames(path):
-    p = subprocess.run(
+    """Yields decoded frames one at a time, so long recordings do not need to fit in memory."""
+    p = subprocess.Popen(
         ["ffmpeg", "-loglevel", "error", "-i", path, "-vf", f"scale={W}:{H}:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-        capture_output=True, check=True,
+        stdout=subprocess.PIPE,
     )
-    return np.frombuffer(p.stdout, np.uint8).reshape(-1, H, W, 3)
+    size = W * H * 3
+    while True:
+        b = p.stdout.read(size)
+        if len(b) < size:
+            break
+        yield np.frombuffer(b, np.uint8).reshape(H, W, 3)
+    p.wait()
 
 
 def blank_share(f):
@@ -40,9 +47,13 @@ def blank_share(f):
 
 
 for path in sys.argv[1:]:
-    fr = frames(path)
-    moving = [i for i in range(1, len(fr)) if np.abs(fr[i].astype(int) - fr[i - 1]).mean() > 0.5]
-    shares = np.array([blank_share(fr[i]) for i in moving])
+    shares = []
+    prev = None
+    for f in frames(path):
+        if prev is not None and np.abs(f.astype(int) - prev).mean() > 0.5:
+            shares.append(blank_share(f))
+        prev = f.astype(int)
+    shares = np.array(shares)
     if len(shares) == 0:
         print(path, "no moving frames")
         continue

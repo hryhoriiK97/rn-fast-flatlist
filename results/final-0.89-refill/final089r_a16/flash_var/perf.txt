@@ -1,0 +1,1 @@
+varflash frames=4190 janky=1 (0.02%) p50=10ms p90=12ms p95=13ms p99=15ms slowUI=0 missedVsync=0 | cpu_ms main=4210 js=8740 render=6050 process=22190 | scrolled_px=140276 listRenders=0 cellRenders=0 mounts=0 unmounts=0 cellLayouts=0 window=0 layoutsChanged=0 distinctRows=0 remounts1s=0 jumps=0 jumpDp=0 scrollEvents=0 rowsRendered=950

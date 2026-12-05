@@ -187,10 +187,10 @@ index 4e5c6877fc..6980a29988 100644
    const lastItemOffset =
      listMetrics.getCellMetricsApprox(itemCount - 1, props).offset * zoomScale;
 diff --git a/packages/virtualized-lists/Lists/VirtualizedList.js b/packages/virtualized-lists/Lists/VirtualizedList.js
-index f2d48ee09c..c11298aeb4 100644
+index f2d48ee09c..4a8a02fb99 100644
 --- a/packages/virtualized-lists/Lists/VirtualizedList.js
 +++ b/packages/virtualized-lists/Lists/VirtualizedList.js
-@@ -70,6 +70,11 @@ export type {ListRenderItemInfo, ListRenderItem, Separators};
+@@ -70,6 +70,14 @@ export type {ListRenderItemInfo, ListRenderItem, Separators};
  
  const ON_EDGE_REACHED_EPSILON = 0.001;
  
@@ -198,11 +198,28 @@ index f2d48ee09c..c11298aeb4 100644
 +// the scroll direction, each capped at half of windowSize.
 +const DIRECTIONAL_LEAD_VIEWPORTS = 3;
 +const DIRECTIONAL_TRAIL_VIEWPORTS = 1;
++// The window is only recomputed once fewer than this many viewports of cells are rendered ahead of
++// the scroll direction, so each update mounts a chunk of cells instead of a few.
++const DIRECTIONAL_REFILL_VIEWPORTS = 1.5;
 +
  let _usedIndexForKey = false;
  let _keylessItemComponentName: string = '';
  
-@@ -840,6 +845,13 @@ class VirtualizedList extends StateSafePureComponent<
+@@ -833,6 +841,13 @@ class VirtualizedList extends StateSafePureComponent<
+           : cellsAroundViewport;
+       }
+ 
++      if (
++        this._useDirectionalWindow(props) &&
++        this._directionalWindowStillCovers(props, cellsAroundViewport)
++      ) {
++        return cellsAroundViewport;
++      }
++
+       newCellsAroundViewport = computeWindowedRenderLimits(
+         props,
+         maxToRenderPerBatchOrDefault(props.maxToRenderPerBatch),
+@@ -840,6 +855,13 @@ class VirtualizedList extends StateSafePureComponent<
          cellsAroundViewport,
          this._listMetrics,
          this._scrollMetrics,
@@ -216,7 +233,7 @@ index f2d48ee09c..c11298aeb4 100644
        );
        invariant(
          newCellsAroundViewport.last < getItemCount(data),
-@@ -1253,7 +1265,7 @@ class VirtualizedList extends StateSafePureComponent<
+@@ -1253,7 +1275,7 @@ class VirtualizedList extends StateSafePureComponent<
              ? clamp(
                  section.first - 1,
                  section.last,
@@ -225,7 +242,7 @@ index f2d48ee09c..c11298aeb4 100644
                )
              : section.last;
  
-@@ -1969,6 +1981,62 @@ class VirtualizedList extends StateSafePureComponent<
+@@ -1969,6 +1991,92 @@ class VirtualizedList extends StateSafePureComponent<
      this._onScroll(e);
    }
  
@@ -241,6 +258,36 @@ index f2d48ee09c..c11298aeb4 100644
 +      ReactNativeFeatureFlags.enableVirtualizedListDirectionalWindow() &&
 +      !(horizontalOrDefault(props.horizontal) && I18nManager.isRTL)
 +    );
++  }
++
++  // Whether the rendered cells still cover the viewport and reach DIRECTIONAL_REFILL_VIEWPORTS
++  // ahead of the scroll direction. Takes props explicitly (called from state updaters).
++  _directionalWindowStillCovers(
++    props: VirtualizedListProps,
++    cellsAroundViewport: {first: number, last: number},
++  ): boolean {
++    const {first, last} = cellsAroundViewport;
++    const {offset, visibleLength} = this._scrollMetrics;
++    if (
++      last < first ||
++      last >= props.getItemCount(props.data) ||
++      visibleLength <= 0
++    ) {
++      return false;
++    }
++    const firstMetrics = this._listMetrics.getCellMetricsApprox(first, props);
++    const lastMetrics = this._listMetrics.getCellMetricsApprox(last, props);
++    const renderedBegin = firstMetrics.offset;
++    const renderedEnd = lastMetrics.offset + lastMetrics.length;
++    const visibleEnd = offset + visibleLength;
++    if (renderedBegin > offset || renderedEnd < visibleEnd) {
++      return false;
++    }
++    const ahead =
++      this._scrollDirection < 0
++        ? offset - renderedBegin
++        : renderedEnd - visibleEnd;
++    return ahead >= DIRECTIONAL_REFILL_VIEWPORTS * visibleLength;
 +  }
 +
 +  _updateScrollDirection(dOffset: number, visibleLength: number): void {
@@ -288,7 +335,7 @@ index f2d48ee09c..c11298aeb4 100644
    _onScroll = (e: any) => {
      this._nestedChildLists.forEach(childList => {
        childList._onScroll(e);
-@@ -2021,6 +2089,7 @@ class VirtualizedList extends StateSafePureComponent<
+@@ -2021,6 +2129,7 @@ class VirtualizedList extends StateSafePureComponent<
  
      // For invalid negative values (w/ RTL), set this to 1.
      const zoomScale = e.nativeEvent.zoomScale < 0 ? 1 : e.nativeEvent.zoomScale;
@@ -368,10 +415,10 @@ index a0853f918b..268b9b7277 100644
 +});
 diff --git a/packages/virtualized-lists/Lists/__tests__/VirtualizedList-directionalWindow-test.js b/packages/virtualized-lists/Lists/__tests__/VirtualizedList-directionalWindow-test.js
 new file mode 100644
-index 0000000000..4f3dc0ca2a
+index 0000000000..c3682cde6a
 --- /dev/null
 +++ b/packages/virtualized-lists/Lists/__tests__/VirtualizedList-directionalWindow-test.js
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,331 @@
 +/**
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -630,13 +677,14 @@ index 0000000000..4f3dc0ca2a
 +    }
 +    const windowed = () => renderedIndices(list).filter(i => i >= 5);
 +
-+    // 20 back is less than half a viewport (25): still scrolling forward, so
-+    // the trail stays one viewport (cells from 97 - 5 = 92).
++    // 20 back is less than half a viewport (25): still scrolling forward. The
++    // rendered cells still cover the viewport with more than 1.5 viewports
++    // ahead, so the window is kept as it was.
 +    await act(() => {
 +      simulateScroll(list, 980, contentLength);
 +      jest.runAllTimers();
 +    });
-+    expect(windowed()[0]).toBe(92);
++    expect(windowed()[0]).toBe(94);
 +
 +    // 40 back in total: now scrolling backward, so the lead (3 viewports) is
 +    // above the viewport (from offset 810: cell 80, which touches it) and the
@@ -648,5 +696,57 @@ index 0000000000..4f3dc0ca2a
 +    const backward = windowed();
 +    expect(backward[0]).toBe(80);
 +    expect(backward[backward.length - 1]).toBe(105);
++  });
++
++  it('keeps the window until less than 1.5 viewports are rendered ahead', async () => {
++    const items = generateItems(200);
++    const contentLength = items.length * CELL_LENGTH;
++    let component;
++    await act(() => {
++      component = create(
++        <VirtualizedList
++          {...listProps(items)}
++          initialNumToRender={5}
++          maxToRenderPerBatch={100}
++          windowSize={21}
++          getItemLayout={(_, index) => ({
++            index,
++            length: CELL_LENGTH,
++            offset: index * CELL_LENGTH,
++          })}
++        />,
++      );
++    });
++    const list = nullthrows(component);
++    await act(() => {
++      simulateViewport(list, contentLength);
++      jest.runAllTimers();
++    });
++    for (let offset = 100; offset <= 1000; offset += 100) {
++      await act(() => {
++        simulateScroll(list, offset, contentLength);
++        jest.runAllTimers();
++      });
++    }
++    const windowed = () => renderedIndices(list).filter(i => i >= 5);
++    // Rendered through cell 119 (offset 1200); the viewport ends at 1050.
++    expect(windowed()).toEqual(Array.from({length: 26}, (_, i) => 94 + i));
++
++    // At 1060 the viewport ends at 1110: 90 (1.8 viewports) is still rendered
++    // ahead, so nothing changes.
++    await act(() => {
++      simulateScroll(list, 1060, contentLength);
++      jest.runAllTimers();
++    });
++    expect(windowed()[windowed().length - 1]).toBe(119);
++
++    // At 1090 only 60 (1.2 viewports) is left ahead: the whole window moves.
++    await act(() => {
++      simulateScroll(list, 1090, contentLength);
++      jest.runAllTimers();
++    });
++    const moved = windowed();
++    expect(moved[moved.length - 1]).toBeGreaterThanOrEqual(128);
++    expect(moved[0]).toBeGreaterThanOrEqual(103);
 +  });
 +});
