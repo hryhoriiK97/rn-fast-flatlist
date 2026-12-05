@@ -3,3 +3,4 @@ node_modules/
 *.data
 *.cpuprofile
 .DS_Store
+!media/demo/*.mp4

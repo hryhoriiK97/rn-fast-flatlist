@@ -1,25 +1,37 @@
-# React Native FlatList: about 20% less CPU, with one JS-only patch
+# React Native FlatList: 20–30% less CPU per row, with one JS-only patch
 
 A prototype patch for React Native's `VirtualizedList` (`FlatList`, `SectionList`).
-With the patch, FlatList uses **16–21% less CPU** while scrolling on fixed-height feeds,
-and **up to 39% less JavaScript-thread time**.
-Frames, blank area and fling distance stay the same.
+With the patch, FlatList uses **20–33% less CPU per row rendered** on fixed-height feeds and **10–27% less** on variable-height feeds, with up to **59% less JavaScript-thread time**. Frames stay the same or get better, and fling distance is unchanged.
 
-It's JS only, so it applies to Android and iOS alike. The patch adds a feature flag, `enableVirtualizedListDirectionalWindow`, which is off by default.
+It's a JS-only change (~165 lines of logic in 3 files, plus tests) behind one feature flag, `enableVirtualizedListDirectionalWindow`, off by default. Every existing `FlatList` gets it with no API change. Because it's JS only, it applies to iOS too, but **only Android has been measured so far**.
 
-> **Update: the patch now refills its window in chunks.** It recomputes the window only when fewer than 1.5 viewports are rendered ahead, which cuts list re-renders about 3×. Latest results, whole-app CPU per row rendered, median of 3 rounds, React Native 0.89.0-rc.5:
->
-> | Phone | Identical rows: FlatList → patched (NitroUI) | Variable rows: FlatList → patched (NitroUI) |
-> |---|---|---|
-> | moto g57 power | 12.3 → **8.6 ms (−30%)** (6.0) | 13.4 → **10.4 ms (−22%)** (7.9) |
-> | OPPO A6x | 18.6 → **14.8 ms (−20%)** (11.0) | 21.7 → **19.5 ms (−10%)** (15.7) |
-> | Galaxy A16 (whole run) | 30.4 → **22.8 s (−25%)**, JS −59% | 24.3 → **17.7 s (−27%)**, JS −63% |
->
-> There was zero blank area in 4,566 + 5,716 moving frames on the TIGER 8. Raw data is in `results/`. The sections below describe the first version of the patch (window plus estimated tail only).
+## Latest results
+
+Whole-app CPU per row rendered (`renderItem` calls; NitroUI's row renders), median of 3 interleaved rounds, React Native **0.89.0-rc.5** and NitroUI **0.3.0**, release builds. Lower is better.
+
+| Phone | Identical rows: FlatList → **patched** (NitroUI) | Variable rows: FlatList → **patched** (NitroUI) |
+|---|---|---|
+| moto g57 power | 12.3 → **8.6 ms (−30%)** (6.0) | 13.4 → **10.4 ms (−22%)** (7.9) |
+| OPPO A6x | 18.6 → **14.8 ms (−20%)** (11.0) | 21.7 → **19.5 ms (−10%)** (15.7) |
+| Galaxy A16 (whole run, same flings) | 30.4 → **22.8 s (−25%)**, JS −59% | 24.3 → **17.7 s (−27%)**, JS −63% |
+
+- Zero blank area in 4,566 + 5,716 moving frames on an OSCAL TIGER 8 (low-end Unisoc).
+- NitroUI still needs about **1.25–1.45× less CPU per row** (stock FlatList: 1.4–2×). The remaining gap is React Native's per-row cost on the JS thread (React, creating Fabric nodes, the commit, text layout), not the list strategy. See the comparison with expo-collection-list below.
+- Raw data: [`results/final-0.89-refill`](results/final-0.89-refill). Summaries: `python3 bench/agg.py results/final-0.89-refill/<run>` (the `ms/row` column).
+
+### Demo
+
+Fast flings on the patched FlatList (Galaxy A16, release build of the expo-collection-list example app, React Native 0.89.0-rc.4): [`media/demo/patched_fling_demo.mp4`](media/demo/patched_fling_demo.mp4).
+
+Stock (left) vs patched (right) FlatList under a programmatic fling driver peaking at 60,000 dp/s, far beyond a real finger fling: [`media/demo/stock_vs_patched_60k.mp4`](media/demo/stock_vs_patched_60k.mp4). Magenta is blank area. In that single run, the patched list showed 7.9% blank in moving frames vs 36.7% for stock (at 30,000 dp/s both were ~1%). The driver runs in JS, so this is a stress test, not a benchmark.
+
+## First version of the patch (before refill-in-chunks)
+
+The sections below describe the first version (directional window plus estimated tail, without refilling in chunks), measured as whole-run process CPU. The current patch adds refill-in-chunks: it recomputes the window only when fewer than 1.5 viewports are rendered ahead, which cuts list re-renders about 3×.
 
 ![CPU time for the same scrolling, four lists, two phones](media/cpu.png)
 
-## Results
+### Results
 
 All runs used:
 - React Native **0.89.0-rc.5**, release builds, Hermes bytecode, built from source.
@@ -87,7 +99,8 @@ The core patch is [`patches/react-native-0.89-fast-flatlist.patch`](patches/reac
 2. **Estimated scroll range** (`_lastCellInScrollRange`).
    - The scroll content may extend past the last measured cell by an estimate of half the window, about as far as the stock window renders ahead. Flings no longer stop early.
    - Not applied to nested lists or horizontal RTL lists.
-3. **Gap estimate** (`ListMetricsAggregator.getCellMetricsApprox`). If a fling outruns rendering, unmeasured cells are placed after the nearest measured cell before them, not at `average × index`, so offsets stay in order.
+3. **Refill in chunks** (`_directionalWindowStillCovers`). The window is recomputed only when fewer than 1.5 viewports are rendered ahead, instead of every few rows, so the list re-renders about 3× less often.
+4. **Gap estimate** (`ListMetricsAggregator.getCellMetricsApprox`). If a fling outruns rendering, unmeasured cells are placed after the nearest measured cell before them, not at `average × index`, so offsets stay in order.
 
 On `main` the patch has one more piece: [`patches/react-native-main-fast-flatlist.patch`](patches/react-native-main-fast-flatlist.patch) also caches the `ReactNativeFeatureFlags` object in `react-private-interface.js`. On `main`, every flag read in `virtualized-lists` copies the whole flags module, a regression from #59911 worth 6% of FlatList's JS time. 0.89 does not have that regression.
 
@@ -116,19 +129,21 @@ All variants ran in its example app (Expo SDK 59 canary, React Native 0.89.0-rc.
 | TIGER 8 · variable | 19.8 · 0.157 | **17.8** · 0.120 | 18.3 · **0.110** | 13.0 · 0.084 |
 | Janky frames, TIGER 8 (identical / variable) | 0.24% / 0.05% | **0.05% / 0.05%** | 0.62% / 0.23% | 0.32% / 0.05% |
 
+![CPU per row rendered in the expo-collection-list example app](media/ecl-comparison.png)
+
 What the table shows:
 - **CPU is a tie.** The patched FlatList costs 1–6% less per row rendered; expo-collection-list costs 3–10% less per distance scrolled, because it renders fewer rows for the same distance. Both use about a third less CPU than stock FlatList.
 - **Frames:** equal on the A16. On the TIGER 8, expo-collection-list had more janky frames. Its synchronous renders run on the main thread, and on Android they land one frame late.
 - **NitroUI uses 20–30% less CPU than both.** Two very different list designs end at the same cost, so what is left is React Native's cost to render and mount each row (React, creating Fabric nodes, the commit, text layout), not the list strategy.
-- **Not measured here:** blank items at extreme fling speeds. That is expo-collection-list's main strength: none on iOS, by design.
+- **Extreme speeds are not a fair comparison yet.** With the JS fling driver from the demo above (one run), blank area in moving frames was 1.3% patched / 1.1% stock / 10.3% expo-collection-list at 30,000 dp/s, and 7.9% / 36.7% / 18.2% at 60,000 dp/s. But that driver moves the list with `scrollToOffset` from JS, which doesn't exercise expo-collection-list's native synchronous render path, its main strength (no blank items on iOS, by design). A native fling driver is needed to compare this properly.
 
 To reproduce: add [`apps/expo-collection-list/BenchExample.tsx`](apps/expo-collection-list/BenchExample.tsx) to the example app (four `bench*` entries in `App.tsx`). Add a `VIEW` intent filter for the `expo.modules.collectionlist.example` scheme to the generated Android manifest. Then run [`bench/final_ecl.sh`](bench/final_ecl.sh).
 
 ## Limits and risks
 
 - **Prototype.**
-  - Android only measured. The code is shared JS; iOS is untested.
-  - Two phones plus a cross-check on a third.
+  - Android only measured. The code is shared JS, so it applies to iOS too, but iOS is unmeasured.
+  - Five Android phones (Galaxy A16, OSCAL TIGER 8, moto g57 power, OPPO A6x, OPPO CPH2269 cross-check), not every combination on every phone.
   - One synthetic feed in two shapes; real apps have images, nested lists and `onViewableItemsChanged`.
 - **Variable heights.** The estimated scroll range lets a fling pass cells that were never measured. If the user then scrolls back through them, real heights can differ from the estimate and content can shift. With our variable feed the prototype counted 0 such cells, but a list whose row heights vary much more could show it.
 - **Pixel-rounding churn, not fixed.**
@@ -166,7 +181,7 @@ React Native (from a checkout at `v0.89.0-rc.5`):
 ```sh
 git apply patches/react-native-0.89-fast-flatlist.patch patches/rntester-list-bench-0.89.patch
 yarn install && yarn featureflags && yarn --cwd packages/react-native-codegen build
-yarn jest packages/virtualized-lists        # 212 tests, including the new ones
+yarn jest packages/virtualized-lists        # 213 tests, including the new ones
 # FlashList for the comparison screen:
 npm pack @shopify/flash-list@2.3.3 && mkdir -p packages/rn-tester/node_modules/@shopify && \
   tar xzf shopify-flash-list-2.3.3.tgz && mv package packages/rn-tester/node_modules/@shopify/flash-list
@@ -193,7 +208,9 @@ python3 bench/agg.py results/<phone>
 | `patches/rntester-list-bench-0.89.patch` | Benchmark screens in RNTester |
 | `apps/` | Benchmark app sources (RNTester Playground, NitroUI app) |
 | `bench/` | Run, interleave, blank-area, profiling, calibration, aggregation and chart scripts |
-| `results/final-0.89` | Final raw results (RN 0.89.0-rc.5, NitroUI 0.3.0) |
+| `results/final-0.89-refill` | Latest raw results, current patch (RN 0.89.0-rc.5, NitroUI 0.3.0) |
+| `results/final-0.89` | First-version raw results |
+| `results/collection-list-comparison` | expo-collection-list comparison, run in its example app |
 | `results/main-crosscheck` | The same comparison on RN `main` and NitroUI 0.2.1, including the OPPO CPH2269 |
 | `results/exploration` | Earlier experiments: window sizes, flags, whole-pixel rows, prototype variants |
-| `media/` | Chart |
+| `media/` | Charts and demo videos |
