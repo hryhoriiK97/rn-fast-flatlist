@@ -14,17 +14,22 @@ All three apply to `v0.89.0-rc.5`; [`react-native-0.89-fast-flatlist.patch`](pat
 
 All numbers below come from the exact patch code (the virtualized-lists files of patch `0002`, flag on) against the same build with the flag off. Both builds came from our benchmark checkout of 0.89.0-rc.5, which also carries benchmark-only native and JS changes that are switched off for these runs: React Native's stock scroll handling, no extra Fabric flags. OSCAL TIGER 8 (Unisoc UMS9620, Android 15, low end), release builds of React Native 0.89.0-rc.5, max-speed adb flings, 3 interleaved rounds per cell. Blank area comes from screen recordings, about 4,000 moving frames per run.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="media/exact-build-dark.png">
+  <img alt="Whole-app and JS-thread CPU, FlatList with the flag off vs on, for an image feed, a text feed and a text feed with a busy JS thread" src="media/exact-build-light.png">
+</picture>
+
 | Scenario | Whole-app CPU, flag off → on | JS thread, flag off → on | Rows rendered | Janky frames, off / on | Blank area |
 |---|---|---|---|---|---|
-| **Image feed**¹ | 26.5–27.2 → **21.8–22.1 s (−18%)** | 10.2–10.6 → **6.2–6.4 s (−40%)** | 1,379–1,422 → 1,168–1,197 | 0.02–0.05% / 0.02–0.05% | 0% / 0% |
+| **Image feed**¹ | 26.5–27.2 → **21.8–22.1 s (−18%)** | 10.2–10.6 → **6.2–6.4 s (−39%)** | 1,379–1,422 → 1,168–1,197 | 0.02–0.05% / 0.02–0.05% | 0% / 0% |
 | **Text feed**² | 34.0–34.2 → **25.4–26.2 s (−25%)** | 16.0–16.2 → **8.7–9.0 s (−45%)** | 2,170–2,184 → 2,011–2,039 | 0.07–0.12% / 0.05–0.08% | 0% / 0% |
-| **Text feed, busy JS thread**³ | 40.9–41.5 → **33.4–34.0 s (−18%)** | 22.9–23.7 → **16.7–16.8 s (−28%)** | 2,150–2,167 → 2,032–2,053 | 0.07–0.20% / 0.12–0.18% | 0% / 0% |
+| **Text feed, busy JS thread**³ | 40.9–41.5 → **33.4–34.0 s (−18%)** | 22.9–23.7 → **16.7–16.8 s (−29%)** | 2,150–2,167 → 2,032–2,053 | 0.07–0.20% / 0.12–0.18% | 0% / 0% |
 
 ¹ Avatar images, a 160 dp photo on every third row, 1–4 lines of text, and the app's own `onScroll` (as most production lists have, so patch `0003` does not apply). ² 2,000 rows of 4 `Text` + 4 `View`, the hardest case: many short rows per second. ³ The app keeps the JS thread busy for 6 ms out of every 16 ms, as an app doing other work while the user scrolls.
 
 - **Blank area: 0% in every frame of all 18 runs**, flag off and on (one low-end phone, 3 rounds per cell). The patch keeps 1.5–3 screens rendered ahead instead of ~10, and that was enough at max finger speed even on this phone with a busy JS thread.
 - **Frames: no change.** The janky-frame differences are a few frames out of ~4,000 and go both ways.
-- **CPU: 18–25% less for the whole app, 28–45% less on the JS thread.** The list also renders ~5–15% fewer rows for the same flings. In the busy-JS scenario, the simulated app work is counted in both builds' CPU, so that −18% understates the list's own saving.
+- **CPU: 18–25% less for the whole app, 29–45% less on the JS thread** (medians of 3 rounds). The list also renders ~5–15% fewer rows for the same flings. In the busy-JS scenario, the simulated app work is counted in both builds' CPU, so that −18% understates the list's own saving.
 
 Raw data: [`results/2026-12-06/exact-build`](results/2026-12-06/exact-build) (`A_*` flag off, `B_*` flag on, `C_*` a dropped variant with high-priority refill: no blank to fix, 1–3% more CPU).
 
