@@ -23,6 +23,15 @@ threads() {
       END {printf "%d %d %d %d", m, j, r, all}'
 }
 fling() {
+  if [ "${REV:-0}" = 1 ]; then
+    # Reversals: 4 flings down, then alternate up/down each fling, so each fling reverses the last.
+    for r in 1 2; do
+      for k in $(seq 1 4); do A shell input swipe $X $YB $X $YT 35; sleep ${GAP:-0.7}; done
+      for k in $(seq 1 6); do A shell input swipe $X $YT $X $YB 35; sleep ${GAP:-0.7}; A shell input swipe $X $YB $X $YT 35; sleep ${GAP:-0.7}; done
+      sleep 1.5
+    done
+    return
+  fi
   for r in 1 2; do
     for k in $(seq 1 8); do A shell input swipe $X $YB $X $YT 35; sleep ${GAP:-0.7}; done
     sleep 1.5

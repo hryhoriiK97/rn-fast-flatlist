@@ -1,0 +1,8 @@
+wide_1 moving frames=3979 mean blank=0.06% p95=0.0% max=66.4% frames>10% blank=0.2% frames>50%=0.1%
+sync_1 moving frames=4028 mean blank=0.07% p95=0.0% max=48.0% frames>10% blank=0.2% frames>50%=0.0%
+wide_busy_1 moving frames=3993 mean blank=0.04% p95=0.0% max=52.0% frames>10% blank=0.1% frames>50%=0.0%
+sync_busy_1 moving frames=4058 mean blank=0.04% p95=0.0% max=50.7% frames>10% blank=0.1% frames>50%=0.0%
+wide_2 moving frames=3936 mean blank=0.06% p95=0.0% max=69.7% frames>10% blank=0.1% frames>50%=0.1%
+sync_2 moving frames=4017 mean blank=0.03% p95=0.0% max=50.7% frames>10% blank=0.1% frames>50%=0.0%
+wide_busy_2 moving frames=4084 mean blank=0.07% p95=0.0% max=75.0% frames>10% blank=0.2% frames>50%=0.1%
+sync_busy_2 moving frames=4021 mean blank=0.03% p95=0.0% max=48.0% frames>10% blank=0.1% frames>50%=0.0%

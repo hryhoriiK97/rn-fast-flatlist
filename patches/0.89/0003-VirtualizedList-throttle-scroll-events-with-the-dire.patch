@@ -1,0 +1,272 @@
+From 6734696324adee3b3f8b9c39b614b5c5e83a23f3 Mon Sep 17 00:00:00 2001
+From: Gregory Moskaliuk <gregory.moskaliuk@swmansion.com>
+Date: Sun, 6 Dec 2026 21:29:31 +0100
+Subject: [PATCH 3/3] VirtualizedList: throttle scroll events with the
+ directional window (flag)
+
+Behind enableVirtualizedListScrollEventThrottle (JS only, default false), with
+enableVirtualizedListDirectionalWindow on: when nothing else in the list needs every frame (no
+onScroll, no renderScrollComponent, never a nested list of the same orientation), the list asks
+its ScrollView for a scroll event about every 30 ms instead of every frame. The window is
+recomputed in chunks, so it only needs the position every other frame. Native listeners attached
+by tag (Animated.attachNativeEvent, Reanimated scroll handlers) are throttled too, and lists with
+sticky headers are unaffected (ScrollView forces its own throttle).
+
+Experimental: benchmark builds that forced a similar throttle showed rare single-frame blank areas
+at the start of fast flings on a low-end phone, which builds without it did not.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../ReactNativeFeatureFlags.config.js         | 11 +++
+ .../featureflags/ReactNativeFeatureFlags.js   |  8 +-
+ .../Lists/VirtualizedList.js                  | 39 +++++++-
+ .../VirtualizedList-directionalWindow-test.js | 94 ++++++++++++++++++-
+ 4 files changed, 149 insertions(+), 3 deletions(-)
+
+diff --git a/packages/react-native/scripts/featureflags/ReactNativeFeatureFlags.config.js b/packages/react-native/scripts/featureflags/ReactNativeFeatureFlags.config.js
+index 220b04dd5b..c702a3070b 100644
+--- a/packages/react-native/scripts/featureflags/ReactNativeFeatureFlags.config.js
++++ b/packages/react-native/scripts/featureflags/ReactNativeFeatureFlags.config.js
+@@ -1171,6 +1171,17 @@ const definitions: FeatureFlagDefinitions = {
+       },
+       ossReleaseStage: 'none',
+     },
++    enableVirtualizedListScrollEventThrottle: {
++      defaultValue: false,
++      metadata: {
++        dateAdded: '2026-12-06',
++        description:
++          'With enableVirtualizedListDirectionalWindow, VirtualizedList asks its ScrollView for a scroll event about every 30 ms instead of every frame when nothing else in the list needs every frame (no onScroll, no renderScrollComponent, no nested child lists). Native listeners attached by tag (Animated.attachNativeEvent, Reanimated scroll handlers) are throttled too.',
++        expectedReleaseValue: true,
++        purpose: 'experimentation',
++      },
++      ossReleaseStage: 'none',
++    },
+     externalElementInspectionEnabled: {
+       defaultValue: true,
+       metadata: {
+diff --git a/packages/react-native/src/private/featureflags/ReactNativeFeatureFlags.js b/packages/react-native/src/private/featureflags/ReactNativeFeatureFlags.js
+index 8343c328e1..eba3ee6809 100644
+--- a/packages/react-native/src/private/featureflags/ReactNativeFeatureFlags.js
++++ b/packages/react-native/src/private/featureflags/ReactNativeFeatureFlags.js
+@@ -4,7 +4,7 @@
+  * This source code is licensed under the MIT license found in the
+  * LICENSE file in the root directory of this source tree.
+  *
+- * @generated SignedSource<<46816adab4ff777dce89b25b336913a9>>
++ * @generated SignedSource<<7a21030ebb6183667dde9a5bb6ea60c5>>
+  * @flow strict
+  * @noformat
+  */
+@@ -36,6 +36,7 @@ export type ReactNativeFeatureFlagsJsOnly = Readonly<{
+   deferFlatListFocusChangeRenderUpdate: Getter<boolean>,
+   enableNativeEventTargetEventDispatching: Getter<boolean>,
+   enableVirtualizedListDirectionalWindow: Getter<boolean>,
++  enableVirtualizedListScrollEventThrottle: Getter<boolean>,
+   externalElementInspectionEnabled: Getter<boolean>,
+   fixCrossOrientationNestedListViewability: Getter<boolean>,
+   fixVirtualizeListCollapseWindowSize: Getter<boolean>,
+@@ -189,6 +190,11 @@ export const enableNativeEventTargetEventDispatching: Getter<boolean> = createJa
+  */
+ export const enableVirtualizedListDirectionalWindow: Getter<boolean> = createJavaScriptFlagGetter('enableVirtualizedListDirectionalWindow', false);
+ 
++/**
++ * With enableVirtualizedListDirectionalWindow, VirtualizedList asks its ScrollView for a scroll event about every 30 ms instead of every frame when nothing else in the list needs every frame (no onScroll, no renderScrollComponent, no nested child lists). Native listeners attached by tag (Animated.attachNativeEvent, Reanimated scroll handlers) are throttled too.
++ */
++export const enableVirtualizedListScrollEventThrottle: Getter<boolean> = createJavaScriptFlagGetter('enableVirtualizedListScrollEventThrottle', false);
++
+ /**
+  * Enable the external inspection API for DevTools to communicate with the Inspector overlay.
+  */
+diff --git a/packages/virtualized-lists/Lists/VirtualizedList.js b/packages/virtualized-lists/Lists/VirtualizedList.js
+index f849a56838..550af45677 100644
+--- a/packages/virtualized-lists/Lists/VirtualizedList.js
++++ b/packages/virtualized-lists/Lists/VirtualizedList.js
+@@ -78,6 +78,10 @@ const DIRECTIONAL_TRAIL_VIEWPORTS = 1;
+ // update renders a chunk of cells instead of a few. A recompute adds up to maxToRenderPerBatch new
+ // cells toward the lead; larger chunks (one long task) left more blank frames on low-end phones.
+ const DIRECTIONAL_REFILL_VIEWPORTS = DIRECTIONAL_LEAD_VIEWPORTS / 2;
++// enableVirtualizedListScrollEventThrottle: scroll event interval (ms). The window only needs the
++// position about every second frame because it is recomputed in chunks. Below 33 so that Android's
++// integer-millisecond check passes every second frame at 60 Hz instead of flipping on jitter.
++const DIRECTIONAL_SCROLL_EVENT_THROTTLE = 30;
+ 
+ let _usedIndexForKey = false;
+ let _keylessItemComponentName: string = '';
+@@ -391,6 +395,14 @@ class VirtualizedList extends StateSafePureComponent<
+       childList.horizontal === horizontalOrDefault(this.props.horizontal)
+     ) {
+       this._nestedChildLists.add(childList.ref, childList.cellKey);
++      if (!this._hadNestedChildList) {
++        // Sticky: a child that scrolls out of the window and back must not flip the scroll event
++        // throttle each time. Re-render once so the throttle sees the first child.
++        this._hadNestedChildList = true;
++        if (this._useScrollEventThrottleFlag()) {
++          this.forceUpdate();
++        }
++      }
+       if (this._hasInteracted) {
+         childList.ref.recordInteraction();
+       }
+@@ -1378,7 +1390,11 @@ class VirtualizedList extends StateSafePureComponent<
+       onMomentumScrollEnd: this._onMomentumScrollEnd,
+       // iOS/macOS requires a non-zero scrollEventThrottle to fire more than a
+       // single notification while scrolling. This will otherwise no-op.
+-      scrollEventThrottle: this.props.scrollEventThrottle ?? 0.0001,
++      scrollEventThrottle:
++        this.props.scrollEventThrottle ??
++        (this._useScrollEventThrottle()
++          ? DIRECTIONAL_SCROLL_EVENT_THROTTLE
++          : 0.0001),
+       invertStickyHeaders:
+         this.props.invertStickyHeaders !== undefined
+           ? this.props.invertStickyHeaders
+@@ -2023,6 +2039,27 @@ class VirtualizedList extends StateSafePureComponent<
+     );
+   }
+ 
++  // Scroll events only drive the window when nothing else in the list listens to them: no onScroll
++  // (it may need every frame), no custom scroll component (it may add its own listener) and no
++  // nested child lists (they receive this list's scroll events and may have an onScroll).
++  _hadNestedChildList: boolean = false;
++
++  _useScrollEventThrottleFlag(): boolean {
++    return (
++      ReactNativeFeatureFlags.enableVirtualizedListScrollEventThrottle() &&
++      this._useDirectionalWindow(this.props)
++    );
++  }
++
++  _useScrollEventThrottle(): boolean {
++    return (
++      this._useScrollEventThrottleFlag() &&
++      this.props.onScroll == null &&
++      this.props.renderScrollComponent == null &&
++      !this._hadNestedChildList
++    );
++  }
++
+   // How many viewports of rendered cells lie ahead of the viewport in the scroll direction, or -1
+   // when the rendered cells do not cover the viewport. Takes props explicitly (called from state
+   // updaters).
+diff --git a/packages/virtualized-lists/Lists/__tests__/VirtualizedList-directionalWindow-test.js b/packages/virtualized-lists/Lists/__tests__/VirtualizedList-directionalWindow-test.js
+index 2616933f70..d0900bb6aa 100644
+--- a/packages/virtualized-lists/Lists/__tests__/VirtualizedList-directionalWindow-test.js
++++ b/packages/virtualized-lists/Lists/__tests__/VirtualizedList-directionalWindow-test.js
+@@ -16,12 +16,13 @@ import VirtualizedList from '../VirtualizedList';
+ import CellRenderer from '../VirtualizedListCellRenderer';
+ import nullthrows from 'nullthrows';
+ import * as React from 'react';
+-import {View} from 'react-native';
++import {ScrollView, View} from 'react-native';
+ import {ReactNativeFeatureFlags} from 'react-native/react-private-interface';
+ import {act, create} from 'react-test-renderer';
+ 
+ ReactNativeFeatureFlags.override({
+   enableVirtualizedListDirectionalWindow: () => true,
++  enableVirtualizedListScrollEventThrottle: () => true,
+ });
+ 
+ jest.useFakeTimers();
+@@ -245,7 +246,98 @@ describe('ListMetricsAggregator with the directional window', () => {
+   });
+ });
+ 
++function scrollEventThrottle(component: ReactTestRenderer): unknown {
++  return component.root.findAll(
++    node => node.props.scrollEventThrottle !== undefined,
++  )[0].props.scrollEventThrottle;
++}
++
+ describe('VirtualizedList with the directional window', () => {
++  it('keeps scroll events every frame without the throttle flag', async () => {
++    const spy = jest
++      .spyOn(
++        ReactNativeFeatureFlags,
++        'enableVirtualizedListScrollEventThrottle',
++      )
++      .mockReturnValue(false);
++    try {
++      const items = generateItems(100);
++      let component;
++      await act(() => {
++        component = create(<VirtualizedList {...listProps(items)} />);
++      });
++      expect(scrollEventThrottle(nullthrows(component))).toBe(0.0001);
++    } finally {
++      spy.mockRestore();
++    }
++  });
++
++  it('keeps scroll events every frame with a custom scroll component', async () => {
++    const items = generateItems(100);
++    let component;
++    await act(() => {
++      component = create(
++        <VirtualizedList
++          {...listProps(items)}
++          renderScrollComponent={props => <ScrollView {...props} />}
++        />,
++      );
++    });
++    expect(scrollEventThrottle(nullthrows(component))).toBe(0.0001);
++  });
++
++  it('keeps scroll events every frame once a nested list registers', async () => {
++    const items = generateItems(20);
++    let component;
++    await act(() => {
++      component = create(
++        <VirtualizedList
++          {...listProps(items)}
++          renderItem={({item}: {item: Item, ...}) =>
++            item.key === '0' ? (
++              <VirtualizedList {...listProps(generateItems(3))} />
++            ) : (
++              <View style={{height: CELL_LENGTH}} testID={item.key} />
++            )
++          }
++        />,
++      );
++    });
++    // The outer list's ScrollView is the first one with the prop.
++    expect(scrollEventThrottle(nullthrows(component))).toBe(0.0001);
++  });
++
++  it('throttles scroll events when the app has no onScroll', async () => {
++    const items = generateItems(100);
++    let component;
++    await act(() => {
++      component = create(<VirtualizedList {...listProps(items)} />);
++    });
++    expect(scrollEventThrottle(nullthrows(component))).toBe(30);
++  });
++
++  it('keeps scroll events every frame when the app listens to onScroll', async () => {
++    const items = generateItems(100);
++    let component;
++    await act(() => {
++      component = create(
++        <VirtualizedList {...listProps(items)} onScroll={() => {}} />,
++      );
++    });
++    expect(scrollEventThrottle(nullthrows(component))).toBe(0.0001);
++  });
++
++  it('keeps the scrollEventThrottle the app sets', async () => {
++    const items = generateItems(100);
++    let component;
++    await act(() => {
++      component = create(
++        <VirtualizedList {...listProps(items)} scrollEventThrottle={16} />,
++      );
++    });
++    expect(scrollEventThrottle(nullthrows(component))).toBe(16);
++  });
++
+   it('extends the tail spacer past the last measured cell by half the window', async () => {
+     const items = generateItems(100);
+     let component;
+-- 
+2.54.0 (Apple Git-157)
+

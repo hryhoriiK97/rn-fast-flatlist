@@ -1,0 +1,1 @@
+img frames=3992 janky=2 (0.05%) p50=5ms p90=5ms p95=6ms p99=8ms slowUI=1 missedVsync=0 | cpu_ms main=6230 js=10200 render=7000 process=26490 | scrolled_px=180700 listRenders=0 cellRenders=0 mounts=0 unmounts=0 cellLayouts=0 window=0 layoutsChanged=0 distinctRows=0 remounts1s=0 jumps=0 jumpDp=0 scrollEvents=0 rowsRendered=1379

@@ -1,0 +1,9 @@
+stock_1 moving frames=4079 mean blank=0.00% p95=0.0% max=0.0% frames>10% blank=0.0% frames>50%=0.0%
+clean_1 moving frames=4002 mean blank=0.00% p95=0.0% max=0.0% frames>10% blank=0.0% frames>50%=0.0%
+best_1 moving frames=3969 mean blank=0.00% p95=0.0% max=0.0% frames>10% blank=0.0% frames>50%=0.0%
+stock_2 moving frames=3961 mean blank=0.00% p95=0.0% max=0.0% frames>10% blank=0.0% frames>50%=0.0%
+clean_2 moving frames=3878 mean blank=0.00% p95=0.0% max=0.0% frames>10% blank=0.0% frames>50%=0.0%
+best_2 moving frames=4038 mean blank=0.00% p95=0.0% max=0.0% frames>10% blank=0.0% frames>50%=0.0%
+stock_3 moving frames=4005 mean blank=0.00% p95=0.0% max=0.0% frames>10% blank=0.0% frames>50%=0.0%
+clean_3 moving frames=4151 mean blank=0.00% p95=0.0% max=0.0% frames>10% blank=0.0% frames>50%=0.0%
+best_3 moving frames=4013 mean blank=0.00% p95=0.0% max=0.0% frames>10% blank=0.0% frames>50%=0.0%

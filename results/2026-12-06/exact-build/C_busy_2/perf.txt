@@ -1,0 +1,1 @@
+flatz frames=4107 janky=1 (0.02%) p50=5ms p90=6ms p95=7ms p99=9ms slowUI=1 missedVsync=0 | cpu_ms main=6890 js=17030 render=7340 process=34560 | scrolled_px=182612 listRenders=0 cellRenders=0 mounts=0 unmounts=0 cellLayouts=0 window=0 layoutsChanged=0 distinctRows=0 remounts1s=0 jumps=0 jumpDp=0 scrollEvents=0 rowsRendered=2035

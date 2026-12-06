@@ -1,0 +1,313 @@
+From 8f7be8fdd0aab66b06d91dd0e554abd3b9c71968 Mon Sep 17 00:00:00 2001
+From: Gregory Moskaliuk <gregory.moskaliuk@swmansion.com>
+Date: Sun, 6 Dec 2026 17:05:31 +0100
+Subject: [PATCH 1/3] [Android] Send the final scroll position when a throttled
+ ScrollView settles
+
+With scrollEventThrottle >= 17, a scroll event within the throttle interval is dropped, and
+nothing sends the position afterwards. When scrolling stops (after a fling or a drag) or a
+non-animated scrollTo moves the view within the interval, JS keeps a stale offset: a list can
+miss onEndReached or the last viewability update until the next scroll.
+
+Once the post-touch runnable sees the position settle, and after a non-animated scrollTo command,
+ScrollView, HorizontalScrollView and the generated NestedScrollView now send an unthrottled
+scroll event, but only if the throttle dropped a newer position than the last one sent. Without a
+throttle nothing changes. Animated scrolls already send an unthrottled event when they end.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../views/scroll/ReactHorizontalScrollView.kt |   3 +
+ .../ReactHorizontalScrollViewManager.kt       |   2 +
+ .../views/scroll/ReactNestedScrollView.kt     |   3 +-
+ .../scroll/ReactNestedScrollViewManager.kt    |   4 +-
+ .../react/views/scroll/ReactScrollView.kt     |   1 +
+ .../views/scroll/ReactScrollViewHelper.kt     |  26 ++++
+ .../views/scroll/ReactScrollViewManager.kt    |   2 +
+ ...actScrollViewHelperFinalScrollEventTest.kt | 136 ++++++++++++++++++
+ 8 files changed, 175 insertions(+), 2 deletions(-)
+ create mode 100644 packages/react-native/ReactAndroid/src/test/java/com/facebook/react/views/scroll/ReactScrollViewHelperFinalScrollEventTest.kt
+
+diff --git a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactHorizontalScrollView.kt b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactHorizontalScrollView.kt
+index 8714a01fa8..b49a493a01 100644
+--- a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactHorizontalScrollView.kt
++++ b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactHorizontalScrollView.kt
+@@ -1112,6 +1112,9 @@ constructor(context: Context, private val fpsListener: FpsListener? = null) :
+ 
+               if (stableFrames >= 3) {
+                 postTouchRunnable = null
++                ReactScrollViewHelper.emitFinalScrollEventIfThrottled(
++                    this@ReactHorizontalScrollView
++                )
+                 if (sendMomentumEvents) {
+                   ReactScrollViewHelper.emitScrollMomentumEndEvent(this@ReactHorizontalScrollView)
+                 }
+diff --git a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactHorizontalScrollViewManager.kt b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactHorizontalScrollViewManager.kt
+index b361a03f3e..b67c36e061 100644
+--- a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactHorizontalScrollViewManager.kt
++++ b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactHorizontalScrollViewManager.kt
+@@ -240,6 +240,8 @@ constructor(private val fpsListener: FpsListener? = null) :
+       scrollView.reactSmoothScrollTo(data.mDestX, data.mDestY)
+     } else {
+       scrollView.scrollTo(data.mDestX, data.mDestY)
++      // A throttle may have dropped the scroll event of this jump; send the new position.
++      ReactScrollViewHelper.emitFinalScrollEventIfThrottled(scrollView)
+     }
+   }
+ 
+diff --git a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactNestedScrollView.kt b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactNestedScrollView.kt
+index 01cb197ff7..68451bd121 100644
+--- a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactNestedScrollView.kt
++++ b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactNestedScrollView.kt
+@@ -4,7 +4,7 @@
+  * This source code is licensed under the MIT license found in the
+  * LICENSE file in the root directory of this source tree.
+  *
+- * @generated SignedSource<<5d7adbc00208fc9995b1c3e69c677a38>>
++ * @generated SignedSource<<0df0e593367fd3e4dbd8a95214516f01>>
+  */
+ 
+ /**
+@@ -837,6 +837,7 @@ constructor(context: Context, private val fpsListener: FpsListener? = null) :
+ 
+               if (stableFrames >= 3) {
+                 postTouchRunnable = null
++                ReactScrollViewHelper.emitFinalScrollEventIfThrottled(this@ReactNestedScrollView)
+                 if (sendMomentumEvents) {
+                   ReactScrollViewHelper.emitScrollMomentumEndEvent(this@ReactNestedScrollView)
+                 }
+diff --git a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactNestedScrollViewManager.kt b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactNestedScrollViewManager.kt
+index 632c1d5c73..70648bda7a 100644
+--- a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactNestedScrollViewManager.kt
++++ b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactNestedScrollViewManager.kt
+@@ -4,7 +4,7 @@
+  * This source code is licensed under the MIT license found in the
+  * LICENSE file in the root directory of this source tree.
+  *
+- * @generated SignedSource<<acbc1716191446a5c496c66dfa368b52>>
++ * @generated SignedSource<<49e282da02616b49b7b37e9d0cbc2446>>
+  */
+ 
+ /**
+@@ -243,6 +243,8 @@ constructor(private val fpsListener: FpsListener? = null) :
+       scrollView.reactSmoothScrollTo(data.mDestX, data.mDestY)
+     } else {
+       scrollView.scrollTo(data.mDestX, data.mDestY)
++      // A throttle may have dropped the scroll event of this jump; send the new position.
++      ReactScrollViewHelper.emitFinalScrollEventIfThrottled(scrollView)
+     }
+   }
+ 
+diff --git a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollView.kt b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollView.kt
+index fca6538d07..10532f800a 100644
+--- a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollView.kt
++++ b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollView.kt
+@@ -829,6 +829,7 @@ constructor(context: Context, private val fpsListener: FpsListener? = null) :
+ 
+               if (stableFrames >= 3) {
+                 postTouchRunnable = null
++                ReactScrollViewHelper.emitFinalScrollEventIfThrottled(this@ReactScrollView)
+                 if (sendMomentumEvents) {
+                   ReactScrollViewHelper.emitScrollMomentumEndEvent(this@ReactScrollView)
+                 }
+diff --git a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollViewHelper.kt b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollViewHelper.kt
+index e6e0660d17..a94e0f26ad 100644
+--- a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollViewHelper.kt
++++ b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollViewHelper.kt
+@@ -81,6 +81,30 @@ public object ReactScrollViewHelper {
+     emitScrollEvent(scrollView, ScrollEventType.SCROLL, xVelocity, yVelocity, true)
+   }
+ 
++  /**
++   * With a scroll event throttle, the last scroll positions before scrolling stops can be dropped,
++   * leaving JS with a stale offset (e.g. a missed onEndReached). Called once scrolling has settled
++   * to send the final position.
++   */
++  @JvmStatic
++  internal fun <T> emitFinalScrollEventIfThrottled(scrollView: T)
++      where T : HasScrollEventThrottle?, T : ViewGroup {
++    if (
++        scrollView.scrollEventThrottle >= 17 &&
++            lastDispatchedScrollPositions[scrollView] !=
++                packScrollPosition(scrollView.scrollX, scrollView.scrollY)
++    ) {
++      emitScrollEventNoThrottle(scrollView, 0f, 0f)
++    }
++  }
++
++  // The position of the last scroll event dispatched for each scroll view, so that the final event
++  // is only sent when the throttle actually dropped a newer position.
++  private val lastDispatchedScrollPositions = java.util.WeakHashMap<ViewGroup, Long>()
++
++  private fun packScrollPosition(x: Int, y: Int): Long =
++      (x.toLong() shl 32) or (y.toLong() and 0xffffffffL)
++
+   @JvmStatic
+   public fun <T> emitScrollBeginDragEvent(scrollView: T)
+       where T : HasScrollEventThrottle?, T : ViewGroup {
+@@ -164,6 +188,8 @@ public object ReactScrollViewHelper {
+       )
+       if (scrollEventType == ScrollEventType.SCROLL) {
+         scrollView.lastScrollDispatchTime = now
++        lastDispatchedScrollPositions[scrollView] =
++            packScrollPosition(scrollView.scrollX, scrollView.scrollY)
+       }
+     }
+   }
+diff --git a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollViewManager.kt b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollViewManager.kt
+index bcf9957156..57da35034d 100644
+--- a/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollViewManager.kt
++++ b/packages/react-native/ReactAndroid/src/main/java/com/facebook/react/views/scroll/ReactScrollViewManager.kt
+@@ -235,6 +235,8 @@ constructor(private val fpsListener: FpsListener? = null) :
+       scrollView.reactSmoothScrollTo(data.mDestX, data.mDestY)
+     } else {
+       scrollView.scrollTo(data.mDestX, data.mDestY)
++      // A throttle may have dropped the scroll event of this jump; send the new position.
++      ReactScrollViewHelper.emitFinalScrollEventIfThrottled(scrollView)
+     }
+   }
+ 
+diff --git a/packages/react-native/ReactAndroid/src/test/java/com/facebook/react/views/scroll/ReactScrollViewHelperFinalScrollEventTest.kt b/packages/react-native/ReactAndroid/src/test/java/com/facebook/react/views/scroll/ReactScrollViewHelperFinalScrollEventTest.kt
+new file mode 100644
+index 0000000000..7e777a8ab1
+--- /dev/null
++++ b/packages/react-native/ReactAndroid/src/test/java/com/facebook/react/views/scroll/ReactScrollViewHelperFinalScrollEventTest.kt
+@@ -0,0 +1,136 @@
++/*
++ * Copyright (c) Meta Platforms, Inc. and affiliates.
++ *
++ * This source code is licensed under the MIT license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++package com.facebook.react.views.scroll
++
++import android.content.Context
++import android.view.View
++import android.view.ViewGroup
++import com.facebook.react.bridge.ReactContext
++import com.facebook.react.bridge.ReactTestHelper
++import com.facebook.react.internal.featureflags.ReactNativeFeatureFlagsForTests
++import com.facebook.react.uimanager.UIManagerHelper
++import com.facebook.react.uimanager.events.Event
++import com.facebook.react.uimanager.events.EventDispatcher
++import com.facebook.react.views.scroll.ReactScrollViewHelper.HasScrollEventThrottle
++import com.facebook.testutils.shadows.ShadowNativeLoader
++import com.facebook.testutils.shadows.ShadowSoLoader
++import org.assertj.core.api.Assertions.assertThat
++import org.junit.After
++import org.junit.Before
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.mockito.MockedStatic
++import org.mockito.Mockito.mockStatic
++import org.mockito.kotlin.any
++import org.mockito.kotlin.argumentCaptor
++import org.mockito.kotlin.atLeast
++import org.mockito.kotlin.mock
++import org.mockito.kotlin.never
++import org.mockito.kotlin.times
++import org.mockito.kotlin.verify
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.RuntimeEnvironment
++import org.robolectric.annotation.Config
++import org.robolectric.annotation.LooperMode
++
++/**
++ * Tests for [ReactScrollViewHelper.emitFinalScrollEventIfThrottled]: once scrolling settles, a
++ * throttled scroll view sends its final position if the throttle dropped it, and nothing otherwise.
++ */
++@RunWith(RobolectricTestRunner::class)
++@LooperMode(LooperMode.Mode.PAUSED)
++@Config(shadows = [ShadowSoLoader::class, ShadowNativeLoader::class])
++class ReactScrollViewHelperFinalScrollEventTest {
++
++  private lateinit var scrollView: TestScrollView
++  private lateinit var eventDispatcher: EventDispatcher
++  private lateinit var context: ReactContext
++  private lateinit var uiManagerHelperMock: MockedStatic<UIManagerHelper>
++
++  @Before
++  fun setUp() {
++    ReactNativeFeatureFlagsForTests.setUp()
++    eventDispatcher = mock()
++    context = ReactTestHelper.createTestReactApplicationContext()
++    scrollView = TestScrollView(context)
++
++    uiManagerHelperMock = mockStatic(UIManagerHelper::class.java)
++    uiManagerHelperMock
++        .`when`<ReactContext> { UIManagerHelper.getReactContext(any()) }
++        .thenReturn(context)
++    uiManagerHelperMock.`when`<Int> { UIManagerHelper.getSurfaceId(any<Context>()) }.thenReturn(1)
++    uiManagerHelperMock
++        .`when`<EventDispatcher?> { UIManagerHelper.getEventDispatcher(any()) }
++        .thenReturn(eventDispatcher)
++  }
++
++  @After
++  fun tearDown() {
++    uiManagerHelperMock.close()
++  }
++
++  @Test
++  fun withoutThrottle_sendsNothing() {
++    scrollView.scrollEventThrottle = 0
++    scrollView.scrollTo(0, 100)
++
++    ReactScrollViewHelper.emitFinalScrollEventIfThrottled(scrollView)
++
++    verify(eventDispatcher, never()).dispatchEvent(any())
++  }
++
++  @Test
++  fun withThrottle_sendsThePositionWhenNoEventWasSent() {
++    scrollView.scrollEventThrottle = 100
++    scrollView.scrollTo(0, 100)
++
++    ReactScrollViewHelper.emitFinalScrollEventIfThrottled(scrollView)
++
++    val captor = argumentCaptor<Event<*>>()
++    verify(eventDispatcher, times(1)).dispatchEvent(captor.capture())
++    assertThat(captor.firstValue.eventName).isEqualTo("topScroll")
++  }
++
++  @Test
++  fun withThrottle_sendsNothingWhenTheLastEventHadThisPosition() {
++    scrollView.scrollEventThrottle = 100
++    scrollView.scrollTo(0, 100)
++    ReactScrollViewHelper.emitScrollEvent(scrollView, 0f, 0f)
++
++    ReactScrollViewHelper.emitFinalScrollEventIfThrottled(scrollView)
++
++    verify(eventDispatcher, times(1)).dispatchEvent(any())
++  }
++
++  @Test
++  fun withThrottle_sendsThePositionTheThrottleDropped() {
++    scrollView.scrollEventThrottle = 100
++    scrollView.scrollTo(0, 100)
++    ReactScrollViewHelper.emitScrollEvent(scrollView, 0f, 0f)
++    // Within the throttle interval: this event is dropped.
++    scrollView.scrollTo(0, 150)
++    ReactScrollViewHelper.emitScrollEvent(scrollView, 0f, 0f)
++
++    ReactScrollViewHelper.emitFinalScrollEventIfThrottled(scrollView)
++
++    val captor = argumentCaptor<Event<*>>()
++    verify(eventDispatcher, atLeast(2)).dispatchEvent(captor.capture())
++    assertThat(captor.allValues).hasSize(2)
++  }
++
++  private class TestScrollView(context: Context) : ViewGroup(context), HasScrollEventThrottle {
++    override var scrollEventThrottle: Int = 0
++    override var lastScrollDispatchTime: Long = 0
++
++    init {
++      addView(View(RuntimeEnvironment.getApplication()))
++    }
++
++    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) = Unit
++  }
++}
+-- 
+2.54.0 (Apple Git-157)
+

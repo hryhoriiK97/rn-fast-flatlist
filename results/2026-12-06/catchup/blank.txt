@@ -1,0 +1,7 @@
+patched_1 moving frames=3956 mean blank=0.01% p95=0.0% max=23.7% frames>10% blank=0.1% frames>50%=0.0%
+catchup_1 moving frames=3980 mean blank=0.03% p95=0.0% max=25.7% frames>10% blank=0.1% frames>50%=0.0%
+patched_busy_1 moving frames=4015 mean blank=0.01% p95=0.0% max=21.7% frames>10% blank=0.0% frames>50%=0.0%
+catchup_busy_1 moving frames=4013 mean blank=0.02% p95=0.0% max=34.2% frames>10% blank=0.1% frames>50%=0.0%
+patched_2 moving frames=4155 mean blank=0.02% p95=0.0% max=36.8% frames>10% blank=0.1% frames>50%=0.0%
+catchup_2 moving frames=4104 mean blank=0.02% p95=0.0% max=30.3% frames>10% blank=0.1% frames>50%=0.0%
+patched_busy_2 moving frames=4193 mean blank=0.02% p95=0.0% max=36.2% frames>10% blank=0.1% frames>50%=0.0%

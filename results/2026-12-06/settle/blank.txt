@@ -1,0 +1,16 @@
+patched_1 moving frames=3930 mean blank=0.01% p95=0.0% max=27.6% frames>10% blank=0.1% frames>50%=0.0%
+settle_1 moving frames=4031 mean blank=0.03% p95=0.0% max=47.4% frames>10% blank=0.1% frames>50%=0.0%
+patched_busy_1 moving frames=4005 mean blank=0.02% p95=0.0% max=36.8% frames>10% blank=0.1% frames>50%=0.0%
+settle_busy_1 moving frames=4009 mean blank=0.01% p95=0.0% max=10.5% frames>10% blank=0.0% frames>50%=0.0%
+patched_2 moving frames=4091 mean blank=0.00% p95=0.0% max=7.9% frames>10% blank=0.0% frames>50%=0.0%
+settle_2 moving frames=4040 mean blank=0.01% p95=0.0% max=25.0% frames>10% blank=0.1% frames>50%=0.0%
+patched_busy_2 moving frames=3990 mean blank=0.00% p95=0.0% max=0.0% frames>10% blank=0.0% frames>50%=0.0%
+settle_busy_2 moving frames=4037 mean blank=0.11% p95=0.0% max=51.3% frames>10% blank=0.4% frames>50%=0.0%
+patched_3 moving frames=4057 mean blank=0.00% p95=0.0% max=13.2% frames>10% blank=0.0% frames>50%=0.0%
+settle_3 moving frames=4144 mean blank=0.02% p95=0.0% max=21.1% frames>10% blank=0.1% frames>50%=0.0%
+patched_busy_3 moving frames=3976 mean blank=0.03% p95=0.0% max=48.0% frames>10% blank=0.1% frames>50%=0.0%
+settle_busy_3 moving frames=3988 mean blank=0.06% p95=0.0% max=58.6% frames>10% blank=0.2% frames>50%=0.0%
+patched_4 moving frames=4082 mean blank=0.01% p95=0.0% max=17.1% frames>10% blank=0.0% frames>50%=0.0%
+settle_4 moving frames=3931 mean blank=0.01% p95=0.0% max=25.0% frames>10% blank=0.1% frames>50%=0.0%
+patched_busy_4 moving frames=3940 mean blank=0.01% p95=0.0% max=24.3% frames>10% blank=0.1% frames>50%=0.0%
+settle_busy_4 moving frames=4041 mean blank=0.05% p95=0.0% max=52.0% frames>10% blank=0.1% frames>50%=0.0%

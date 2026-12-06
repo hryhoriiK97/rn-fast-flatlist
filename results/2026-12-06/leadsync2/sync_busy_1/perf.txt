@@ -1,0 +1,1 @@
+flatdmt3zuwy frames=3969 janky=4 (0.10%) p50=5ms p90=6ms p95=7ms p99=9ms slowUI=4 missedVsync=0 | cpu_ms main=6150 js=15640 render=6820 process=31480 | scrolled_px=180458 listRenders=0 cellRenders=0 mounts=0 unmounts=0 cellLayouts=0 window=0 layoutsChanged=0 distinctRows=0 remounts1s=0 jumps=0 jumpDp=0 scrollEvents=0 rowsRendered=2004
